@@ -278,4 +278,141 @@ async function clockIn(employeeId, payload) {
 }
 
 
-module.exports = { getToday, clockIn };
+async function clockOut(employeeId, payload) {
+  if (!employeeId) {
+    throw new HttpError(403, 'FORBIDDEN', 'Akun ini tidak memiliki data absensi');
+  }
+
+  const { lat, lng, accuracy_m, is_mock } = payload;
+
+  // Validasi input lokasi
+  if (
+    typeof lat !== 'number' ||
+    typeof lng !== 'number' ||
+    typeof accuracy_m !== 'number' ||
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lng) ||
+    !Number.isFinite(accuracy_m) ||
+    lat < -90 || lat > 90 ||
+    lng < -180 || lng > 180 ||
+    accuracy_m < 0
+  ) {
+    throw new HttpError(422, 'VALIDATION_ERROR', 'Koordinat atau akurasi GPS tidak valid');
+  }
+
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+
+    // Cari absensi hari ini atau kemarin (untuk shift malam)
+    const attendanceResult = await client.query(
+      `SELECT id, work_date, clock_in, clock_out
+       FROM attendances
+       WHERE employee_id = $1
+         AND work_date BETWEEN
+             (NOW() AT TIME ZONE 'Asia/Jakarta')::date - 1
+             AND (NOW() AT TIME ZONE 'Asia/Jakarta')::date
+       ORDER BY work_date DESC
+       LIMIT 1
+       FOR UPDATE`,
+      [employeeId]
+    );
+
+    const attendance = attendanceResult.rows[0];
+
+    if (!attendance || !attendance.clock_in) {
+      throw new HttpError(409, 'NOT_CLOCKED_IN', 'Kamu belum melakukan clock-in');
+    }
+
+    if (attendance.clock_out) {
+      throw new HttpError(409, 'ALREADY_CLOCKED_OUT', 'Kamu sudah melakukan clock-out');
+    }
+
+    // Ambil kantor karyawan
+    const officeResult = await client.query(
+      `SELECT o.id, o.latitude, o.longitude, o.radius_meters
+       FROM employees e
+       JOIN offices o ON o.id = e.office_id
+       WHERE e.id = $1`,
+      [employeeId]
+    );
+
+    const office = officeResult.rows[0];
+
+    if (!office) {
+      throw new HttpError(422, 'OFFICE_NOT_FOUND', 'Kantor karyawan tidak ditemukan');
+    }
+
+    // Ambil aturan absensi
+    const rulesResult = await client.query(
+      `SELECT value FROM settings WHERE key = 'attendance'`
+    );
+
+    const rules = rulesResult.rows[0]?.value || {
+      max_accuracy_m: 30,
+      selfie_required: false,
+      reject_mock: false,
+    };
+
+    if (accuracy_m > Number(rules.max_accuracy_m)) {
+      throw new HttpError(422, 'GPS_ACCURACY_TOO_LOW', 'Akurasi GPS tidak memenuhi ketentuan');
+    }
+
+    if (rules.reject_mock && is_mock === true) {
+      throw new HttpError(422, 'MOCK_LOCATION_REJECTED', 'Lokasi palsu tidak diperbolehkan');
+    }
+
+    // Hitung jarak perangkat ke kantor
+    const toRad = (value) => value * Math.PI / 180;
+    const earthRadius = 6371000;
+
+    const dLat = toRad(Number(office.latitude) - lat);
+    const dLng = toRad(Number(office.longitude) - lng);
+
+    const a =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos(toRad(lat)) *
+      Math.cos(toRad(Number(office.latitude))) *
+      Math.sin(dLng / 2) ** 2;
+
+    const distance = earthRadius * 2 * Math.atan2(
+      Math.sqrt(a),
+      Math.sqrt(1 - a)
+    );
+
+    if (distance > Number(office.radius_meters)) {
+      throw new HttpError(422, 'OUTSIDE_OFFICE_RADIUS', 'Kamu berada di luar radius kantor');
+    }
+
+    // Simpan waktu clock-out dari server
+    const updateResult = await client.query(
+      `UPDATE attendances
+       SET clock_out = NOW()
+       WHERE id = $1
+         AND clock_out IS NULL
+       RETURNING
+         id,
+         to_char(clock_out AT TIME ZONE 'Asia/Jakarta',
+           'YYYY-MM-DD"T"HH24:MI:SS"+07:00"') AS clock_out,
+         status`,
+      [attendance.id]
+    );
+
+    if (!updateResult.rows[0]) {
+      throw new HttpError(409, 'ALREADY_CLOCKED_OUT', 'Kamu sudah melakukan clock-out');
+    }
+
+    await client.query('COMMIT');
+
+    return updateResult.rows[0];
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+
+module.exports = { getToday, clockIn, clockOut };

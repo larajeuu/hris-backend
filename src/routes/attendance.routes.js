@@ -4,5 +4,6 @@ const authenticate = require('../middlewares/authenticate');
 
 router.get('/today', authenticate, attendanceController.getToday);
 router.post('/clock-in', authenticate, attendanceController.clockIn);
+router.post('/clock-out', authenticate, attendanceController.clockOut);
 
 module.exports = router;

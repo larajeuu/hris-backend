@@ -27,5 +27,22 @@ async function clockIn(req, res, next) {
   }
 }
 
+async function clockOut(req, res, next) {
+  try {
+    const employeeId = req.user.employee_id;
 
-module.exports = { getToday, clockIn };
+    const result = await attendanceService.clockOut(
+      employeeId,
+      req.body
+    );
+
+    res.status(200).json({
+      message: 'Clock-out berhasil',
+      data: result,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+module.exports = { getToday, clockIn, clockOut };
