@@ -45,4 +45,19 @@ async function clockOut(req, res, next) {
   }
 }
 
-module.exports = { getToday, clockIn, clockOut };
+async function getHistory(req, res, next) {
+  try {
+    const employeeId = req.user.employee_id;
+
+    const result = await attendanceService.getHistory(
+      employeeId,
+      req.query
+    );
+
+    res.status(200).json(result);
+  } catch (err) {
+    next(err);
+  }
+}
+
+module.exports = { getToday, clockIn, clockOut, getHistory };

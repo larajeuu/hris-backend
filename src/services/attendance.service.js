@@ -414,5 +414,179 @@ async function clockOut(employeeId, payload) {
   }
 }
 
+async function getHistory(employeeId, query) {
+  if (!employeeId) {
+    throw new HttpError(
+      403,
+      'FORBIDDEN',
+      'Akun ini tidak memiliki data absensi'
+    );
+  }
 
-module.exports = { getToday, clockIn, clockOut };
+  const {
+    month,
+    status,
+    page = '1',
+    per_page = '20',
+  } = query;
+
+  // Validasi format bulan
+  if (
+    typeof month !== 'string' ||
+    !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)
+  ) {
+    throw new HttpError(
+      400,
+      'VALIDATION_ERROR',
+      'Parameter month wajib menggunakan format YYYY-MM'
+    );
+  }
+
+  // Validasi bulan secara kalender
+  const [year, monthNumber] = month.split('-').map(Number);
+
+  if (year < 2000 || year > 2100 || monthNumber < 1 || monthNumber > 12) {
+    throw new HttpError(
+      400,
+      'VALIDATION_ERROR',
+      'Bulan tidak valid'
+    );
+  }
+
+  // Validasi status
+  const allowedStatuses = [
+    'present',
+    'late',
+    'incomplete',
+    'absent',
+    'wfh',
+    'business_trip',
+    'leave',
+    'permit',
+    'off',
+  ];
+
+  if (status && !allowedStatuses.includes(status)) {
+    throw new HttpError(
+      400,
+      'VALIDATION_ERROR',
+      'Filter status tidak valid'
+    );
+  }
+
+  // Validasi pagination
+  const pageNumber = Number(page);
+  const perPage = Number(per_page);
+
+  if (
+    !Number.isInteger(pageNumber) ||
+    pageNumber < 1 ||
+    !Number.isInteger(perPage) ||
+    perPage < 1 ||
+    perPage > 100
+  ) {
+    throw new HttpError(
+      400,
+      'VALIDATION_ERROR',
+      'Parameter page atau per_page tidak valid'
+    );
+  }
+
+  const offset = (pageNumber - 1) * perPage;
+  const monthStart = `${month}-01`;
+
+  // Query kondisi dipisahkan dari nilai parameter.
+  // Nilai tetap menggunakan parameterized query.
+  const values = [employeeId, monthStart];
+  let filterSql = '';
+
+  if (status) {
+    values.push(status);
+    filterSql = ` AND status = $${values.length}`;
+  }
+
+  // Ambil data dan ringkasan secara bersamaan.
+  const [countResult, dataResult, summaryResult] = await Promise.all([
+    pool.query(
+      `SELECT COUNT(*)::int AS total
+       FROM attendances
+       WHERE employee_id = $1
+         AND work_date >= $2::date
+         AND work_date < ($2::date + INTERVAL '1 month')
+         ${filterSql}`,
+      values
+    ),
+
+    pool.query(
+      `SELECT
+          id,
+          work_date::text AS date,
+          to_char(
+            clock_in AT TIME ZONE 'Asia/Jakarta',
+            'HH24:MI'
+          ) AS clock_in,
+          to_char(
+            clock_out AT TIME ZONE 'Asia/Jakarta',
+            'HH24:MI'
+          ) AS clock_out,
+          status
+       FROM attendances
+       WHERE employee_id = $1
+         AND work_date >= $2::date
+         AND work_date < ($2::date + INTERVAL '1 month')
+         ${filterSql}
+       ORDER BY work_date DESC
+       LIMIT $${values.length + 1}
+       OFFSET $${values.length + 2}`,
+      [...values, perPage, offset]
+    ),
+
+    pool.query(
+      `SELECT
+          COUNT(*) FILTER (WHERE status = 'present')::int AS present,
+          COUNT(*) FILTER (WHERE status = 'late')::int AS late,
+          COUNT(*) FILTER (
+            WHERE status IN ('leave', 'permit')
+          )::int AS leave_or_permit,
+          COUNT(*) FILTER (WHERE status = 'incomplete')::int AS incomplete
+       FROM attendances
+       WHERE employee_id = $1
+         AND work_date >= $2::date
+         AND work_date < ($2::date + INTERVAL '1 month')`,
+      [employeeId, monthStart]
+    ),
+  ]);
+
+  const total = countResult.rows[0].total;
+
+  return {
+    summary: {
+      present: summaryResult.rows[0].present,
+      late: summaryResult.rows[0].late,
+      leave_or_permit: summaryResult.rows[0].leave_or_permit,
+      incomplete: summaryResult.rows[0].incomplete,
+
+      // Belum dihitung sebelum sumber data overtime disambungkan.
+      overtime_minutes: null,
+    },
+
+    data: dataResult.rows.map((item) => ({
+      ...item,
+      note: null,
+      correction: {
+        required: item.status === 'incomplete',
+        request_id: null,
+      },
+    })),
+
+    meta: {
+      page: pageNumber,
+      per_page: perPage,
+      total,
+      total_pages: Math.ceil(total / perPage),
+    },
+  };
+}
+
+
+module.exports = { getToday, clockIn, clockOut, getHistory };
