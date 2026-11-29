@@ -588,5 +588,63 @@ async function getHistory(employeeId, query) {
   };
 }
 
+async function getDetail(employeeId, attendanceId) {
+  if (!employeeId) {
+    throw new HttpError(
+      403,
+      'FORBIDDEN',
+      'Akun ini tidak memiliki data absensi'
+    );
+  }
 
-module.exports = { getToday, clockIn, clockOut, getHistory };
+  if (
+    typeof attendanceId !== 'string' ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(attendanceId)
+  ) {
+    throw new HttpError(
+      400,
+      'VALIDATION_ERROR',
+      'ID absensi tidak valid'
+    );
+  }
+
+  const result = await pool.query(
+    `SELECT
+        id,
+        work_date::text AS date,
+        to_char(
+          clock_in AT TIME ZONE 'Asia/Jakarta',
+          'YYYY-MM-DD"T"HH24:MI:SS"+07:00"'
+        ) AS clock_in,
+        to_char(
+          clock_out AT TIME ZONE 'Asia/Jakarta',
+          'YYYY-MM-DD"T"HH24:MI:SS"+07:00"'
+        ) AS clock_out,
+        status,
+        in_distance_m AS distance_m,
+        in_accuracy_m AS accuracy_m
+     FROM attendances
+     WHERE id = $1
+       AND employee_id = $2
+     LIMIT 1`,
+    [attendanceId, employeeId]
+  );
+
+  const attendance = result.rows[0];
+
+  if (!attendance) {
+    throw new HttpError(
+      404,
+      'NOT_FOUND',
+      'Data absensi tidak ditemukan'
+    );
+  }
+
+  return {
+    ...attendance,
+    selfie_url: null,
+    note: null,
+  };
+}
+
+module.exports = { getToday, clockIn, clockOut, getHistory, getDetail };

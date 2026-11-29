@@ -60,4 +60,22 @@ async function getHistory(req, res, next) {
   }
 }
 
-module.exports = { getToday, clockIn, clockOut, getHistory };
+async function getDetail(req, res, next) {
+  try {
+    const employeeId = req.user.employee_id;
+    const attendanceId = req.params.id;
+
+    const result = await attendanceService.getDetail(
+      employeeId,
+      attendanceId
+    );
+
+    res.status(200).json({
+      data: result,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+module.exports = { getToday, clockIn, clockOut, getHistory, getDetail };
