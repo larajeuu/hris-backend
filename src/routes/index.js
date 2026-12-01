@@ -6,11 +6,13 @@ const authRoutes = require('./auth.routes');
 const attendanceRoutes = require('./attendance.routes');
 const requestTypesRoutes = require('./requestTypes.routes');
 const requestsRoutes = require('./requests.routes');
+const approvalRoutes = require('./approvals.routes');
 
 const authenticate = require('../middlewares/authenticate');
 
 router.get('/health', healthController.getHealth);
 router.use('/auth', authRoutes);
+router.use('/approvals', approvalRoutes);
 router.get('/me', authenticate, profileController.getMe);
 router.use('/attendance', attendanceRoutes);
 router.use('/requests', requestsRoutes);

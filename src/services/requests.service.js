@@ -482,4 +482,546 @@ async function getRequests(employeeId, query = {}) {
 }
 
 
-module.exports = { createRequest, getRequests };
+async function getRequestDetail(employeeId, userId, roles, requestId) {
+  const isHr = Array.isArray(roles) && roles.includes('hr');
+
+  const access = await pool.query(
+    `
+      SELECT r.id
+      FROM requests r
+      WHERE r.id = $1
+        AND (
+          r.employee_id = $2
+          OR $3::boolean = true
+          OR EXISTS (
+            SELECT 1
+            FROM request_steps rs
+            WHERE rs.request_id = r.id
+              AND rs.approver_id = $2
+          )
+        )
+    `,
+    [requestId, employeeId, isHr]
+  );
+
+  if (!access.rows[0]) {
+    throw new HttpError(404, 'REQUEST_NOT_FOUND', 'Pengajuan tidak ditemukan');
+  }
+
+  const client = await pool.connect();
+
+  try {
+    return await getRequestResult(client, requestId);
+  } finally {
+    client.release();
+  }
+}
+
+async function cancelRequest(employeeId, requestId) {
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+
+    const result = await client.query(
+      `
+        SELECT id, employee_id, status
+        FROM requests
+        WHERE id = $1
+        FOR UPDATE
+      `,
+      [requestId]
+    );
+
+    const request = result.rows[0];
+
+    if (!request || request.employee_id !== employeeId) {
+      throw new HttpError(404, 'REQUEST_NOT_FOUND', 'Pengajuan tidak ditemukan');
+    }
+
+    if (request.status !== 'pending') {
+      throw new HttpError(
+        409,
+        'ALREADY_DECIDED',
+        'Pengajuan sudah diputuskan dan tidak dapat dibatalkan'
+      );
+    }
+
+    await client.query(
+      `
+        UPDATE requests
+        SET status = 'cancelled',
+            updated_at = NOW()
+        WHERE id = $1
+      `,
+      [requestId]
+    );
+
+    await client.query(
+      `
+        UPDATE request_steps
+        SET status = 'skipped',
+            updated_at = NOW()
+        WHERE request_id = $1
+          AND status IN ('pending', 'waiting')
+      `,
+      [requestId]
+    );
+
+    const data = await getRequestResult(client, requestId);
+
+    await client.query('COMMIT');
+    return data;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+async function getApprovals(user, query = {}) {
+  const roles = Array.isArray(user.roles) ? user.roles : [];
+  const isHr = roles.includes('hr');
+
+  const page = Math.max(1, Number.parseInt(query.page, 10) || 1);
+  const limit = Math.min(50, Math.max(1, Number.parseInt(query.limit, 10) || 20));
+  const offset = (page - 1) * limit;
+
+  const conditions = [];
+  const values = [];
+
+  const status = query.status || 'pending';
+
+  if (!['pending', 'done'].includes(status)) {
+    throw new HttpError(400, 'INVALID_STATUS', 'Filter status approval tidak valid');
+  }
+
+  if (status === 'pending') {
+    values.push(user.employee_id, isHr);
+
+    conditions.push(`
+      r.status = 'pending'
+      AND rs.status = 'pending'
+      AND (
+        rs.approver_id = $1
+        OR (rs.step_type = 'hr' AND $2::boolean = true)
+      )
+    `);
+  } else {
+    values.push(user.id);
+    conditions.push(`
+      rs.decided_by = $1
+      AND rs.status IN ('approved', 'rejected')
+    `);
+  }
+
+  if (query.type) {
+    const validType = REQUEST_TYPES.some((item) => item.code === query.type);
+
+    if (!validType) {
+      throw new HttpError(400, 'INVALID_REQUEST_TYPE', 'Jenis pengajuan tidak valid');
+    }
+
+    values.push(query.type);
+    conditions.push(`r.type = $${values.length}`);
+  }
+
+  if (query.employee_id) {
+    values.push(query.employee_id);
+    conditions.push(`r.employee_id = $${values.length}`);
+  }
+
+  const whereClause = conditions.join(' AND ');
+
+  const baseQuery = `
+    FROM requests r
+    JOIN request_steps rs ON rs.request_id = r.id
+    JOIN employees e ON e.id = r.employee_id
+    WHERE ${whereClause}
+  `;
+
+  const countResult = await pool.query(
+    `SELECT COUNT(*)::int AS total ${baseQuery}`,
+    values
+  );
+
+  const total = countResult.rows[0].total;
+
+  const dataResult = await pool.query(
+    `
+      SELECT
+        r.id,
+        r.type,
+        r.status,
+        TO_CHAR(r.start_date, 'YYYY-MM-DD') AS start_date,
+        TO_CHAR(r.end_date, 'YYYY-MM-DD') AS end_date,
+        r.working_days,
+        r.current_step,
+        r.created_at,
+        e.id AS employee_id,
+        e.name AS employee_name,
+        e.department AS employee_department,
+        rs.step_type AS my_step_type
+      ${baseQuery}
+      ORDER BY r.created_at DESC
+      LIMIT $${values.length + 1}
+      OFFSET $${values.length + 2}
+    `,
+    [...values, limit, offset]
+  );
+
+  return {
+    items: dataResult.rows.map((row) => ({
+      id: row.id,
+      type: row.type,
+      type_name: REQUEST_TYPES.find((item) => item.code === row.type)?.name || row.type,
+      status: row.status,
+      employee: {
+        id: row.employee_id,
+        name: row.employee_name,
+        department: row.employee_department,
+      },
+      start_date: row.start_date,
+      end_date: row.end_date,
+      working_days: row.working_days,
+      current_step: row.current_step,
+      my_step_type: row.my_step_type,
+      created_at: row.created_at,
+    })),
+    meta: {
+      page,
+      per_page: limit,
+      total,
+      total_pages: Math.ceil(total / limit),
+    },
+  };
+}
+
+async function getApprovalsCount(user) {
+  const roles = Array.isArray(user.roles) ? user.roles : [];
+  const isHr = roles.includes('hr');
+
+  const result = await pool.query(
+    `
+      SELECT COUNT(*)::int AS pending
+      FROM requests r
+      JOIN request_steps rs ON rs.request_id = r.id
+      WHERE r.status = 'pending'
+        AND rs.status = 'pending'
+        AND (
+          rs.approver_id = $1
+          OR (rs.step_type = 'hr' AND $2::boolean = true)
+        )
+    `,
+    [user.employee_id, isHr]
+  );
+
+  return { pending: result.rows[0].pending };
+}
+
+function calculateWorkingDays(startDate, endDate) {
+  const start = new Date(`${startDate}T00:00:00.000Z`);
+  const end = new Date(`${endDate}T00:00:00.000Z`);
+
+  let total = 0;
+
+  for (
+    const date = new Date(start);
+    date <= end;
+    date.setUTCDate(date.getUTCDate() + 1)
+  ) {
+    const day = date.getUTCDay();
+
+    if (day !== 0 && day !== 6) {
+      total += 1;
+    }
+  }
+
+  return total;
+}
+
+async function decideRequest(user, requestId, body, decision) {
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+
+    // Kunci pengajuan agar tidak diproses dua kali secara bersamaan.
+    const requestResult = await client.query(
+      `
+        SELECT *
+        FROM requests
+        WHERE id = $1
+        FOR UPDATE
+      `,
+      [requestId]
+    );
+
+    const request = requestResult.rows[0];
+
+    if (!request) {
+      throw new HttpError(
+        404,
+        'REQUEST_NOT_FOUND',
+        'Pengajuan tidak ditemukan'
+      );
+    }
+
+    if (request.status !== 'pending') {
+      throw new HttpError(
+        409,
+        'ALREADY_DECIDED',
+        'Pengajuan sudah diputuskan'
+      );
+    }
+
+    // Ambil tahap yang sedang aktif.
+    const stepResult = await client.query(
+      `
+        SELECT *
+        FROM request_steps
+        WHERE request_id = $1
+          AND step = $2
+        FOR UPDATE
+      `,
+      [requestId, request.current_step]
+    );
+
+    const activeStep = stepResult.rows[0];
+
+    if (!activeStep || activeStep.status !== 'pending') {
+      throw new HttpError(
+        409,
+        'ALREADY_DECIDED',
+        'Tahap approval sudah diproses'
+      );
+    }
+
+    // Validasi hak akses approver.
+    const roles = Array.isArray(user.roles) ? user.roles : [];
+
+    const isAuthorized =
+      activeStep.step_type === 'supervisor'
+        ? activeStep.approver_id === user.employee_id
+        : activeStep.step_type === 'hr' && roles.includes('hr');
+
+    if (!isAuthorized) {
+      throw new HttpError(
+        409,
+        'NOT_CURRENT_APPROVER',
+        'Kamu bukan approver pada tahap ini'
+      );
+    }
+
+    // Reject wajib memiliki catatan.
+    if (
+      decision === 'rejected' &&
+      (!body.note || !body.note.trim())
+    ) {
+      throw new HttpError(
+        422,
+        'NOTE_REQUIRED',
+        'Catatan penolakan wajib diisi'
+      );
+    }
+
+    // Surat balasan employment letter membutuhkan attachment.
+    if (
+      decision === 'approved' &&
+      request.type === 'employment_letter' &&
+      activeStep.step_type === 'hr' &&
+      !body.reply_attachment_id
+    ) {
+      throw new HttpError(
+        422,
+        'REPLY_FILE_REQUIRED',
+        'Lampiran surat balasan HR wajib diisi'
+      );
+    }
+
+    // Simpan keputusan tahap aktif.
+    await client.query(
+      `
+        UPDATE request_steps
+        SET status = $1,
+            decided_by = $2,
+            decided_at = NOW(),
+            note = $3,
+            updated_at = NOW()
+        WHERE id = $4
+      `,
+      [
+        decision,
+        user.id,
+        body.note?.trim() || null,
+        activeStep.id,
+      ]
+    );
+
+    // Jika ditolak, hentikan seluruh tahap berikutnya.
+    if (decision === 'rejected') {
+      await client.query(
+        `
+          UPDATE requests
+          SET status = 'rejected',
+              updated_at = NOW()
+          WHERE id = $1
+        `,
+        [requestId]
+      );
+
+      await client.query(
+        `
+          UPDATE request_steps
+          SET status = 'skipped',
+              updated_at = NOW()
+          WHERE request_id = $1
+            AND status IN ('pending', 'waiting')
+        `,
+        [requestId]
+      );
+
+      const data = await getRequestResult(client, requestId);
+
+      await client.query('COMMIT');
+
+      return data;
+    }
+
+    // Cari tahap berikutnya.
+    const nextStepResult = await client.query(
+      `
+        SELECT *
+        FROM request_steps
+        WHERE request_id = $1
+          AND step > $2
+        ORDER BY step ASC
+        LIMIT 1
+      `,
+      [requestId, request.current_step]
+    );
+
+    const nextStep = nextStepResult.rows[0];
+
+    // Jika masih ada tahap berikutnya, aktifkan tahap tersebut.
+    if (nextStep) {
+      await client.query(
+        `
+          UPDATE request_steps
+          SET status = 'pending',
+              updated_at = NOW()
+          WHERE id = $1
+        `,
+        [nextStep.id]
+      );
+
+      await client.query(
+        `
+          UPDATE requests
+          SET current_step = $2,
+              updated_at = NOW()
+          WHERE id = $1
+        `,
+        [requestId, nextStep.step]
+      );
+
+      const nextApproverResult = nextStep.approver_id
+        ? await client.query(
+            'SELECT name FROM employees WHERE id = $1',
+            [nextStep.approver_id]
+          )
+        : null;
+
+      const data = {
+        id: requestId,
+        status: 'pending',
+        current_step: nextStep.step,
+        next_approver: {
+          type: nextStep.step_type,
+          name: nextApproverResult?.rows[0]?.name || null,
+        },
+      };
+
+      await client.query('COMMIT');
+
+      return data;
+    }
+
+    // Tahap terakhir: terapkan kuota cuti tahunan.
+    if (request.type === 'annual_leave') {
+      const workingDays =
+        request.working_days ||
+        calculateWorkingDays(request.start_date, request.end_date);
+
+      const quotaResult = await client.query(
+        `
+          UPDATE employees
+          SET quota_remaining = quota_remaining - $1,
+              updated_at = NOW()
+          WHERE id = $2
+            AND quota_remaining >= $1
+          RETURNING quota_remaining
+        `,
+        [workingDays, request.employee_id]
+      );
+
+      if (!quotaResult.rows[0]) {
+        throw new HttpError(
+          422,
+          'QUOTA_INSUFFICIENT',
+          'Sisa kuota cuti tidak mencukupi'
+        );
+      }
+
+      await client.query(
+        `
+          UPDATE requests
+          SET working_days = $2
+          WHERE id = $1
+        `,
+        [requestId, workingDays]
+      );
+    }
+
+    await client.query(
+      `
+        UPDATE requests
+        SET status = 'approved',
+            updated_at = NOW()
+        WHERE id = $1
+      `,
+      [requestId]
+    );
+
+    const data = await getRequestResult(client, requestId);
+
+    await client.query('COMMIT');
+
+    return data;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+async function approveRequest(user, requestId, body = {}) {
+  return decideRequest(user, requestId, body, 'approved');
+}
+
+async function rejectRequest(user, requestId, body = {}) {
+  return decideRequest(user, requestId, body, 'rejected');
+}
+
+module.exports = {
+  createRequest,
+  getRequests,
+  getRequestDetail,
+  cancelRequest,
+  getApprovals,
+  getApprovalsCount,
+  approveRequest,
+  rejectRequest,
+};
