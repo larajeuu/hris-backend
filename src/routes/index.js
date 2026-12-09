@@ -12,6 +12,7 @@ const authenticate = require('../middlewares/authenticate');
 
 const devicesRoutes = require('./devices.routes');
 const notificationsRoutes = require('./notifications.routes');
+const uploadsRoutes = require('./uploads.routes');
 
 router.get('/health', healthController.getHealth);
 router.use('/auth', authRoutes);
@@ -22,5 +23,6 @@ router.use('/requests', requestsRoutes);
 router.use('/request-types', requestTypesRoutes);
 router.use('/devices', devicesRoutes);
 router.use('/notifications', notificationsRoutes);
+router.use('/uploads', uploadsRoutes);
 
 module.exports = router;
