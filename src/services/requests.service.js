@@ -2,6 +2,57 @@
 const pool = require('../config/db');
 const REQUEST_TYPES = require('../config/requestTypes');
 const HttpError = require('../utils/httpError');
+const notificationDispatcher = require('./notification.dispatcher');
+
+
+async function notifyEmployee(employeeId, notification) {
+  if (!employeeId) return;
+
+  // employeeId berasal dari tabel employees.
+  // Ambil users.id karena notifications.user_id mereferensikan users.id.
+  const result = await pool.query(
+    `SELECT id
+     FROM users
+     WHERE employee_id = $1
+       AND is_active = TRUE
+     LIMIT 1`,
+    [employeeId]
+  );
+
+  const userId = result.rows[0]?.id;
+  if (!userId) return;
+
+  await notificationDispatcher.dispatchNotification({
+    userId,
+    ...notification
+  });
+}
+
+async function notifyHrUsers(notification) {
+  const result = await pool.query(
+    `SELECT id
+     FROM users
+     WHERE role = 'hr'
+       AND is_active = TRUE`,
+  );
+
+  for (const user of result.rows) {
+    await notificationDispatcher.dispatchNotification({
+      userId: user.id,
+      ...notification
+    });
+  }
+}
+
+async function notifyApprover(step, notification) {
+  if (step.step_type === 'hr') {
+    await notifyHrUsers(notification);
+    return;
+  }
+
+  await notifyEmployee(step.approver_id, notification);
+}
+
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -365,6 +416,25 @@ async function createRequest(employeeId, body, idempotencyKey) {
     const result = await getRequestResult(client, requestId);
 
     await client.query('COMMIT');
+
+    try {
+      const firstApprover = approvalFlow[0];
+
+      if (firstApprover) {
+        await notifyApprover(firstApprover, {
+          event: 'request.submitted',
+          title: 'Pengajuan Baru',
+          body:  `Ada pengajuan baru dari ${employee.name} yang menunggu persetujuan Anda.`,
+          deeplink:  `hris://requests/${requestId}`,
+        });
+      }
+    } catch (error) {
+      console.error(
+        'Notifikasi request.submitted gagal: ',
+        error.message
+      );
+    }
+
     return result;
   } catch (error) {
     await client.query('ROLLBACK');
@@ -886,6 +956,17 @@ async function decideRequest(user, requestId, body, decision) {
 
       await client.query('COMMIT');
 
+      try {
+        await notifyEmployee(request.employee_id, {
+          event: 'request.rejected',
+          title: 'Pengajuan Ditolak',
+          body: 'Pengajuan kamu telah ditolak',
+          deepLink: `hris://requests/${requestId}`,
+        });
+      } catch (error) {
+        console.error('Notifikasi request.rejected gagal: ', error.message);
+      }
+
       return data;
     }
 
@@ -945,6 +1026,17 @@ async function decideRequest(user, requestId, body, decision) {
 
       await client.query('COMMIT');
 
+      try {
+        await notifyApprover(nextStep, {
+          event: 'request.forwarded',
+          title: 'Pengajuan Menunggu Persetujuan',
+          body: 'Ada pengajuan yang membutuhkan persetujuan kamu',
+          deepLink: `hris://requests/${requestId}`,
+        });
+      } catch (error) {
+        console.error('Notifikasi request.forwarded gagal: ', error.message);
+      }
+
       return data;
     }
 
@@ -997,6 +1089,17 @@ async function decideRequest(user, requestId, body, decision) {
     const data = await getRequestResult(client, requestId);
 
     await client.query('COMMIT');
+
+    try {
+      await notifyEmployee(request.employee_id, {
+        event: 'request.approved',
+        title: 'Pengajuan Disetujui',
+        body: 'Pengajuan kamu telah disetujui',
+        deepLink: `hris://requests/${requestId}`,
+      });
+    } catch (error) {
+      console.error('Notifikasi request.approved gagal: ', error.message);
+    }
 
     return data;
   } catch (error) {
