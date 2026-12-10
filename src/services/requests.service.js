@@ -1,4 +1,4 @@
-
+const requestEffects = require('./request-effects.service');
 const pool = require('../config/db');
 const REQUEST_TYPES = require('../config/requestTypes');
 const HttpError = require('../utils/httpError');
@@ -139,7 +139,7 @@ function validateRequestPayload(type, body) {
     }
   }
 
-  if (['half_day', 'late_arrival', 'early_leave', 'out_of_office', 'overtime'].includes(type.code)) {
+  if (['half_day', 'late_arrival', 'early_leave', 'out_of_office', 'overtime', 'attendance_correction'].includes(type.code)) {
     validateTime(details.start_time, 'details.start_time');
     validateTime(details.end_time, 'details.end_time');
 
@@ -416,6 +416,8 @@ async function createRequest(employeeId, body, idempotencyKey) {
       );
       await client.query('UPDATE files SET used_at = NOW() WHERE id = ANY($1::uuid[])', [attachmentIds]);
     }
+
+    await requestEffects.setWorkingDays(client, requestId, type, employeeId);
 
     const result = await getRequestResult(client, requestId);
 
@@ -1046,9 +1048,7 @@ async function decideRequest(user, requestId, body, decision) {
 
     // Tahap terakhir: terapkan kuota cuti tahunan.
     if (request.type === 'annual_leave') {
-      const workingDays =
-        request.working_days ||
-        calculateWorkingDays(request.start_date, request.end_date);
+      const workingDays = request.working_days || (await requestEffects.workingDaysOf(client, requestId));
 
       const quotaResult = await client.query(
         `
@@ -1089,6 +1089,8 @@ async function decideRequest(user, requestId, body, decision) {
       `,
       [requestId]
     );
+
+    await requestEffects.applyApproved(client, request);
 
     const data = await getRequestResult(client, requestId);
 

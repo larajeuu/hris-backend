@@ -1,8 +1,14 @@
 const router = require('express').Router();
 const healthController = require('../controllers/health.controller');
-const profileController = require('../controllers/profile.controller');
+
 const profileService = require('../services/profile.service');
 const documentsService = require('../services/documents.service');
+const filesService = require('../services/files.service');
+const teamService = require('../services/team.service');
+
+const authenticate = require('../middlewares/authenticate');
+const handleUpload = require('../middlewares/upload.middleware');
+const { baseUrlOf } = require('../utils/helpers');
 
 const authRoutes = require('./auth.routes');
 const attendanceRoutes = require('./attendance.routes');
@@ -17,19 +23,41 @@ const shiftsRoutes = require('./shifts.routes');
 const employeesRoutes = require('./employees.routes');
 const teamRoutes = require('./team.routes');
 const documentsRoutes = require('./documents.routes');
-
-const authenticate = require('../middlewares/authenticate');
+const officesRoutes = require('./offices.routes');
+const hrUsersRoutes = require('./hrUsers.routes');
+const jobsRoutes = require('./jobs.routes');
 
 router.get('/health', healthController.getHealth);
 router.use('/auth', authRoutes);
 router.use('/approvals', approvalRoutes);
 
-router.get('/me', authenticate, profileController.getMe);
+// Profil
+router.get('/me', authenticate, async (req, res) => {
+  res.json(await profileService.getProfile(req.user.id, baseUrlOf(req)));
+});
 router.patch('/me', authenticate, async (req, res) => {
-  res.json(await profileService.updateProfile(req.user.id, req.body || {}));
+  res.json(await profileService.updateProfile(req.user.id, req.body || {}, baseUrlOf(req)));
+});
+router.put('/me/photo', authenticate, handleUpload, async (req, res) => {
+  res.json(await profileService.setPhoto(req.user.id, req.file, baseUrlOf(req)));
+});
+router.delete('/me/photo', authenticate, async (req, res) => {
+  res.json(await profileService.removePhoto(req.user.id, baseUrlOf(req)));
 });
 router.get('/me/documents', authenticate, async (req, res) => {
   res.json({ data: await documentsService.listMine(req.user.employee_id) });
+});
+
+router.get('/colleagues', authenticate, async (req, res) => {
+  res.json({ data: await teamService.colleagues(req.user) });
+});
+
+// Tautan berkas bertanda tangan (lampiran, selfie, foto)
+router.get('/files/:id/link', authenticate, async (req, res) => {
+  res.json(await filesService.createLink(req.user, req.params.id, baseUrlOf(req)));
+});
+router.get('/files/:id/content', async (req, res) => {
+  await filesService.streamFile(req.params.id, req.query.token, res);
 });
 
 router.use('/attendance', attendanceRoutes);
@@ -41,8 +69,11 @@ router.use('/uploads', uploadsRoutes);
 
 router.use('/master', masterRoutes);
 router.use('/shifts', shiftsRoutes);
+router.use('/offices', officesRoutes);
 router.use('/employees', employeesRoutes);
+router.use('/hr-users', hrUsersRoutes);
 router.use('/team', teamRoutes);
 router.use('/documents', documentsRoutes);
+router.use('/jobs', jobsRoutes);
 
 module.exports = router;

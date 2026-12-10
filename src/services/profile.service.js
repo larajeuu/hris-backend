@@ -1,9 +1,14 @@
+const { del } = require('@vercel/blob');
 const pool = require('../config/db');
 const HttpError = require('../utils/httpError');
+const uploadService = require('./upload.service');
+const { signFileUrl } = require('./files.service');
 
-async function getProfile(userId) {
+const PHOTO_TTL_SECONDS = 7 * 24 * 3600;
+
+async function getProfile(userId, baseUrl) {
   const { rows } = await pool.query(
-    `SELECT u.id AS user_id, u.name AS user_name, u.email, u.role, u.phone, u.photo_url,
+    `SELECT u.id AS user_id, u.name AS user_name, u.email, u.role, u.phone, u.photo_file_id,
             e.id AS emp_id, e.code, e.name AS emp_name, e.position, e.department,
             e.default_shift, e.annual_quota, e.quota_remaining,
             e.contract_end_date::text AS contract_end_date,
@@ -35,28 +40,22 @@ async function getProfile(userId) {
     name: r.emp_name || r.user_name,
     position: r.position,
     department: r.department,
-    photo_url: r.photo_url, // URL bertanda tangan menyusul saat fitur foto dibuat
+    photo_url: r.photo_file_id && baseUrl ? signFileUrl(r.photo_file_id, baseUrl, PHOTO_TTL_SECONDS) : null,
     default_shift: r.default_shift,
     supervisor_1: r.s1_id ? { id: r.s1_id, name: r.s1_name } : null,
     supervisor_2: r.s2_id ? { id: r.s2_id, name: r.s2_name } : null,
     office: r.office_id ? { id: r.office_id, name: r.office_name } : null,
     contact: { email: r.email, phone: r.phone },
-    contract: r.contract_end_date
-      ? { end_date: r.contract_end_date, days_left: r.days_left }
-      : null,
+    contract: r.contract_end_date ? { end_date: r.contract_end_date, days_left: r.days_left } : null,
     leave_balance: r.emp_id
-      ? {
-          annual_quota: r.annual_quota,
-          remaining: Number(r.quota_remaining),
-          pending_days: 0, // dihitung dari pengajuan saat fitur pengajuan dibuat
-        }
+      ? { annual_quota: r.annual_quota, remaining: Number(r.quota_remaining), pending_days: 0 }
       : null,
     is_approver: Boolean(r.is_approver),
     roles,
   };
 }
 
-async function updateProfile(userId, body = {}) {
+async function updateProfile(userId, body = {}, baseUrl) {
   const phone = body.phone === undefined ? undefined : String(body.phone == null ? '' : body.phone).trim();
   const email = body.email === undefined ? undefined : String(body.email == null ? '' : body.email).trim().toLowerCase();
 
@@ -76,7 +75,36 @@ async function updateProfile(userId, body = {}) {
      WHERE id = $1`,
     [userId, phone === undefined ? null : phone, email === undefined ? null : email]
   );
-  return getProfile(userId);
+  return getProfile(userId, baseUrl);
 }
 
-module.exports = { getProfile, updateProfile };
+async function dropFile(fileId) {
+  if (!fileId) return;
+  const gone = await pool.query('DELETE FROM files WHERE id = $1 RETURNING storage_key', [fileId]);
+  if (gone.rows[0]) {
+    try { await del(gone.rows[0].storage_key, { access: 'private' }); }
+    catch (err) { console.error('Gagal menghapus blob:', err.message); }
+  }
+}
+
+async function setPhoto(userId, file, baseUrl) {
+  if (!file) throw new HttpError(422, 'FILE_REQUIRED', 'File wajib diunggah');
+  if (!String(file.mimetype).startsWith('image/')) {
+    throw new HttpError(422, 'INVALID_FILE_TYPE', 'Foto profil harus berupa gambar JPG atau PNG');
+  }
+  const old = (await pool.query('SELECT photo_file_id FROM users WHERE id = $1', [userId])).rows[0];
+  const uploaded = await uploadService.uploadFile(userId, file);
+  await pool.query('UPDATE users SET photo_file_id = $2, updated_at = NOW() WHERE id = $1', [userId, uploaded.file_id]);
+  await pool.query('UPDATE files SET used_at = NOW() WHERE id = $1', [uploaded.file_id]);
+  await dropFile(old && old.photo_file_id);
+  return getProfile(userId, baseUrl);
+}
+
+async function removePhoto(userId, baseUrl) {
+  const old = (await pool.query('SELECT photo_file_id FROM users WHERE id = $1', [userId])).rows[0];
+  await pool.query('UPDATE users SET photo_file_id = NULL, updated_at = NOW() WHERE id = $1', [userId]);
+  await dropFile(old && old.photo_file_id);
+  return getProfile(userId, baseUrl);
+}
+
+module.exports = { getProfile, updateProfile, setPhoto, removePhoto };

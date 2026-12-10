@@ -72,4 +72,14 @@ async function detail(user, id) {
   };
 }
 
-module.exports = { list, detail };
+// Daftar rekan aktif (untuk memilih partner tukar shift)
+async function colleagues(user) {
+  const { rows } = await pool.query(
+    `SELECT id, name, department FROM employees
+     WHERE is_active AND id IS DISTINCT FROM $1::uuid ORDER BY name`,
+    [user.employee_id || null]
+  );
+  return rows;
+}
+
+module.exports = { list, detail, colleagues };

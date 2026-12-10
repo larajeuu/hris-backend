@@ -17,7 +17,7 @@ const SELECT_EMPLOYEES = `
          e.supervisor_1_id, s1.name AS supervisor_1_name,
          e.supervisor_2_id, s2.name AS supervisor_2_name,
          e.contract_end_date::text AS contract_end_date,
-         e.annual_quota, e.quota_remaining,
+         e.annual_quota, e.quota_remaining, e.office_id,
          e.address, e.bank_account, e.emergency_contact,
          u.email, u.phone,
          a.status AS today_status,
@@ -34,7 +34,7 @@ const SELECT_EMPLOYEES = `
 function toEmployee(e) {
   return {
     id: e.id, code: e.code, name: e.name, position: e.position, department: e.department,
-    is_active: e.is_active, shift_id: e.shift_id || null,
+    is_active: e.is_active, office_id: e.office_id, shift_id: e.shift_id || null,
     supervisor_1: e.supervisor_1_id ? { id: e.supervisor_1_id, name: e.supervisor_1_name } : null,
     supervisor_2: e.supervisor_2_id ? { id: e.supervisor_2_id, name: e.supervisor_2_name } : null,
     email: e.email, phone: e.phone, contract_end_date: e.contract_end_date,
@@ -122,8 +122,12 @@ async function create(body = {}) {
     const dup = await client.query('SELECT 1 FROM users WHERE LOWER(email) = LOWER($1)', [email]);
     if (dup.rowCount) throw new HttpError(409, 'EMAIL_TAKEN', 'Email sudah terdaftar');
 
+    if (body.office_id && !UUID_RE.test(body.office_id)) throw bad('office_id tidak valid', { office_id: 'Tidak valid' });
     const office = (await client.query(
-      `SELECT id FROM offices ORDER BY (name = 'Head Office') DESC, name LIMIT 1`
+      body.office_id
+        ? 'SELECT id FROM offices WHERE id = $1'
+        : `SELECT id FROM offices ORDER BY (name = 'Head Office') DESC, name LIMIT 1`,
+      body.office_id ? [body.office_id] : []
     )).rows[0];
     if (!office) throw new HttpError(422, 'OFFICE_NOT_FOUND', 'Belum ada data kantor di database');
 
@@ -219,6 +223,13 @@ async function update(id, body = {}) {
       const ref = await resolveRef(client, body[key], key);
       if (ref === id) throw bad('Karyawan tidak boleh menjadi atasan dirinya sendiri', { [key]: 'Tidak valid' });
       put(col, ref);
+    }
+
+    if (body.office_id !== undefined) {
+      if (!UUID_RE.test(body.office_id)) throw bad('office_id tidak valid', { office_id: 'Tidak valid' });
+      const ok = await client.query('SELECT 1 FROM offices WHERE id = $1', [body.office_id]);
+      if (!ok.rowCount) throw bad('Kantor tidak ditemukan', { office_id: 'Tidak ditemukan' });
+      put('office_id', body.office_id);
     }
 
     if (body.shift_id !== undefined) {

@@ -10,7 +10,6 @@ function isDate(v) {
   return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
 }
 
-// Tanpa karakter yang mudah tertukar (0/O, 1/l/I)
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
 function generatePassword(length = 10) {
   let out = '';
@@ -18,4 +17,10 @@ function generatePassword(length = 10) {
   return out;
 }
 
-module.exports = { UUID_RE, isTime, isDate, generatePassword };
+// https://host/v1 — dipakai untuk membuat tautan berkas (di Vercel proto datang dari x-forwarded-proto)
+function baseUrlOf(req) {
+  const proto = String(req.get('x-forwarded-proto') || req.protocol).split(',')[0];
+  return `${proto}://${req.get('host')}/v1`;
+}
+
+module.exports = { UUID_RE, isTime, isDate, generatePassword, baseUrlOf };
