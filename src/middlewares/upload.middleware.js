@@ -1,11 +1,9 @@
 const multer = require('multer');
 const HttpError = require('../utils/httpError');
 
-const allowedMimeTypes = [
-  'image/jpeg',
-  'image/png',
-  'application/pdf',
-];
+// Semua jenis file diterima (foto, PDF, Word, Excel, dan lainnya),
+// kecuali ekstensi yang bisa dieksekusi atau menjalankan skrip.
+const BLOCKED_EXT = /\.(exe|bat|cmd|com|msi|scr|sh|ps1|vbs|js|mjs|jar|apk|php|html?|svg)$/i;
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -14,12 +12,12 @@ const upload = multer({
     files: 1,
   },
   fileFilter(req, file, callback) {
-    if (!allowedMimeTypes.includes(file.mimetype)) {
+    if (BLOCKED_EXT.test(file.originalname || '')) {
       return callback(
         new HttpError(
           422,
           'INVALID_FILE_TYPE',
-          'Format file harus JPG, PNG, atau PDF'
+          'Jenis file ini tidak diizinkan'
         )
       );
     }

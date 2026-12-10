@@ -4,26 +4,24 @@ const path = require('path');
 const pool = require('../config/db');
 const HttpError = require('../utils/httpError');
 
+// Semua jenis file diterima, kecuali ekstensi yang bisa dieksekusi atau menjalankan skrip.
+// Harus sama dengan daftar di middlewares/upload.middleware.js.
+const BLOCKED_EXT = /^\.(exe|bat|cmd|com|msi|scr|sh|ps1|vbs|js|mjs|jar|apk|php|html?|svg)$/;
+
 async function uploadFile(userId, file) {
   if (!file) {
     throw new HttpError(422, 'FILE_REQUIRED', 'File wajib diunggah');
   }
 
-  const extension = path.extname(file.originalname).toLowerCase();
-  const allowedExtensions = {
-    'image/jpeg': ['.jpg', '.jpeg'],
-    'image/png': ['.png'],
-    'application/pdf': ['.pdf'],
-  };
+  // Ekstensi dibersihkan: hanya huruf/angka, maksimal 10 karakter
+  const rawExt = path.extname(file.originalname || '').toLowerCase();
+  const extension = /^\.[a-z0-9]{1,10}$/.test(rawExt) ? rawExt : '';
 
-  if (!allowedExtensions[file.mimetype]?.includes(extension)) {
-    throw new HttpError(
-      422,
-      'INVALID_FILE_TYPE',
-      'Ekstensi file tidak sesuai dengan formatnya'
-    );
+  if (BLOCKED_EXT.test(extension)) {
+    throw new HttpError(422, 'INVALID_FILE_TYPE', 'Jenis file ini tidak diizinkan');
   }
 
+  const mime = file.mimetype || 'application/octet-stream';
   const storageKey = `hris/uploads/${userId}/${crypto.randomUUID()}${extension}`;
 
   let blob;
@@ -32,7 +30,7 @@ async function uploadFile(userId, file) {
     blob = await put(storageKey, file.buffer, {
       access: 'private',
       addRandomSuffix: false,
-      contentType: file.mimetype,
+      contentType: mime,
     });
 
     const result = await pool.query(
@@ -45,7 +43,7 @@ async function uploadFile(userId, file) {
         userId,
         blob.pathname,
         file.originalname,
-        file.mimetype,
+        mime,
         file.size,
       ]
     );
