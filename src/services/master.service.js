@@ -136,19 +136,25 @@ async function updateMaster(body = {}) {
 
     if (body.office) {
       const cur = await primaryOffice(client);
-      if (!cur) throw new HttpError(404, 'OFFICE_NOT_FOUND', 'Belum ada data kantor di database');
       const o = body.office;
-      const name = o.name !== undefined ? String(o.name).trim() : cur.name;
-      const lat = o.lat !== undefined ? Number(o.lat) : Number(cur.latitude);
-      const lng = o.lng !== undefined ? Number(o.lng) : Number(cur.longitude);
-      const radius = o.radius_m !== undefined ? Number(o.radius_m) : Number(cur.radius_meters);
+      const name = o.name !== undefined ? String(o.name).trim() : (cur ? cur.name : '');
+      const lat = o.lat !== undefined ? Number(o.lat) : (cur ? Number(cur.latitude) : NaN);
+      const lng = o.lng !== undefined ? Number(o.lng) : (cur ? Number(cur.longitude) : NaN);
+      const radius = o.radius_m !== undefined ? Number(o.radius_m) : (cur ? Number(cur.radius_meters) : NaN);
       if (!name) throw bad('Nama lokasi tidak boleh kosong');
       if (!(lat >= -90 && lat <= 90) || !(lng >= -180 && lng <= 180)) throw bad('Koordinat tidak valid');
       if (!(radius >= 10 && radius <= 1000)) throw bad('Radius harus 10–1000 meter');
-      await client.query(
-        'UPDATE offices SET name = $1, latitude = $2, longitude = $3, radius_meters = $4 WHERE id = $5',
-        [name, lat, lng, radius, cur.id]
-      );
+      if (cur) {
+        await client.query(
+          'UPDATE offices SET name = $1, latitude = $2, longitude = $3, radius_meters = $4 WHERE id = $5',
+          [name, lat, lng, radius, cur.id]
+        );
+      } else {
+        await client.query(
+          'INSERT INTO offices (name, latitude, longitude, radius_meters) VALUES ($1, $2, $3, $4)',
+          [name, lat, lng, radius]
+        );
+      }
     }
 
     if (body.weekly_schedule !== undefined) {
