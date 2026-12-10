@@ -56,4 +56,27 @@ async function getProfile(userId) {
   };
 }
 
-module.exports = { getProfile };
+async function updateProfile(userId, body = {}) {
+  const phone = body.phone === undefined ? undefined : String(body.phone == null ? '' : body.phone).trim();
+  const email = body.email === undefined ? undefined : String(body.email == null ? '' : body.email).trim().toLowerCase();
+
+  if (phone !== undefined && phone.length > 30) {
+    throw new HttpError(422, 'VALIDATION_ERROR', 'Nomor telepon terlalu panjang', { phone: 'Terlalu panjang' });
+  }
+  if (email !== undefined) {
+    if (!/^\S+@\S+\.\S+$/.test(email)) {
+      throw new HttpError(422, 'VALIDATION_ERROR', 'Format email tidak valid', { email: 'Tidak valid' });
+    }
+    const dup = await pool.query('SELECT 1 FROM users WHERE LOWER(email) = $1 AND id <> $2', [email, userId]);
+    if (dup.rowCount) throw new HttpError(409, 'EMAIL_TAKEN', 'Email sudah dipakai akun lain');
+  }
+
+  await pool.query(
+    `UPDATE users SET phone = COALESCE($2, phone), email = COALESCE($3, email), updated_at = NOW()
+     WHERE id = $1`,
+    [userId, phone === undefined ? null : phone, email === undefined ? null : email]
+  );
+  return getProfile(userId);
+}
+
+module.exports = { getProfile, updateProfile };

@@ -235,43 +235,28 @@ function buildApprovalFlow(type, employee) {
 
 async function getRequestResult(client, requestId) {
   const requestResult = await client.query(
-    `
-      SELECT
-        r.id,
-        r.type,
-        r.status,
-        r.start_date,
-        r.end_date,
-        r.reason,
-        r.working_days,
-        r.current_step,
-        r.details,
-        r.created_at
-      FROM requests r
-      WHERE r.id = $1
-    `,
+    `SELECT r.id, r.type, r.status, r.start_date, r.end_date, r.reason,
+            r.working_days, r.current_step, r.details, r.created_at
+     FROM requests r WHERE r.id = $1`,
     [requestId]
   );
-
   const request = requestResult.rows[0];
-
   if (!request) return null;
 
   const stepsResult = await client.query(
-    `
-      SELECT
-        rs.step,
-        rs.step_type,
-        rs.approver_id,
-        e.name AS approver_name,
-        rs.status,
-        rs.decided_at,
-        rs.note
-      FROM request_steps rs
-      LEFT JOIN employees e ON e.id = rs.approver_id
-      WHERE rs.request_id = $1
-      ORDER BY rs.step ASC
-    `,
+    `SELECT rs.step, rs.step_type, rs.approver_id, e.name AS approver_name,
+            rs.status, rs.decided_at, rs.note
+     FROM request_steps rs
+     LEFT JOIN employees e ON e.id = rs.approver_id
+     WHERE rs.request_id = $1
+     ORDER BY rs.step ASC`,
+    [requestId]
+  );
+
+  const attachmentsResult = await client.query(
+    `SELECT f.id, f.name, f.mime, f.size
+     FROM request_attachments ra JOIN files f ON f.id = ra.file_id
+     WHERE ra.request_id = $1`,
     [requestId]
   );
 
@@ -283,13 +268,12 @@ async function getRequestResult(client, requestId) {
     steps: stepsResult.rows.map((step) => ({
       step: step.step,
       type: step.step_type,
-      approver: step.approver_id
-        ? { id: step.approver_id, name: step.approver_name }
-        : null,
+      approver: step.approver_id ? { id: step.approver_id, name: step.approver_name } : null,
       status: step.status,
       decided_at: step.decided_at,
       note: step.note,
     })),
+    attachments: attachmentsResult.rows.map((a) => ({ ...a, size: Number(a.size) })),
   };
 }
 
@@ -301,12 +285,14 @@ async function createRequest(employeeId, body, idempotencyKey) {
   }
 
   // Upload belum terhubung ke tabel penyimpanan file.
-  if (type.attachment_required) {
-    throw new HttpError(
-      501,
-      'UPLOADS_NOT_IMPLEMENTED',
-      'Pengajuan jenis ini membutuhkan lampiran. Fitur upload belum tersedia.'
-    );
+  const attachmentIds = [...new Set(Array.isArray(body.attachment_ids) ? body.attachment_ids : [])];
+  if (type.attachment_required && attachmentIds.length === 0) {
+    throw new HttpError(400, 'ATTACHMENT_REQUIRED', 'Pengajuan jenis ini wajib melampirkan berkas', {
+      attachment_ids: 'Wajib diisi',
+    });
+  }
+  if (attachmentIds.length > 5 || attachmentIds.some((id) => !UUID_REGEX.test(id))) {
+    throw new HttpError(400, 'VALIDATION_ERROR', 'attachment_ids tidak valid');
   }
 
   validateRequestPayload(type, body);
@@ -413,6 +399,24 @@ async function createRequest(employeeId, body, idempotencyKey) {
       );
     }
 
+    if (attachmentIds.length) {
+      const owned = await client.query(
+        `SELECT f.id
+         FROM files f JOIN users u ON u.id = f.owner_user_id
+         WHERE f.id = ANY($1::uuid[]) AND u.employee_id = $2
+           AND f.used_at IS NULL AND f.expires_at > NOW()`,
+        [attachmentIds, employeeId]
+      );
+      if (owned.rowCount !== attachmentIds.length) {
+        throw new HttpError(422, 'INVALID_ATTACHMENT', 'Berkas lampiran tidak ditemukan, sudah dipakai, atau kedaluwarsa');
+      }
+      await client.query(
+        `INSERT INTO request_attachments (request_id, file_id) SELECT $1, UNNEST($2::uuid[])`,
+        [requestId, attachmentIds]
+      );
+      await client.query('UPDATE files SET used_at = NOW() WHERE id = ANY($1::uuid[])', [attachmentIds]);
+    }
+
     const result = await getRequestResult(client, requestId);
 
     await client.query('COMMIT');
@@ -425,7 +429,7 @@ async function createRequest(employeeId, body, idempotencyKey) {
           event: 'request.submitted',
           title: 'Pengajuan Baru',
           body:  `Ada pengajuan baru dari ${employee.name} yang menunggu persetujuan Anda.`,
-          deeplink:  `hris://requests/${requestId}`,
+          deepLink: `hris://requests/${requestId}`,
         });
       }
     } catch (error) {

@@ -20,7 +20,7 @@ async function getDummyHash() {
 async function login(email, password, device) {
   const result = await pool.query(
     `SELECT u.id, u.name, u.email, u.password_hash, u.role, u.is_active,
-            u.employee_id, COALESCE(e.is_active, TRUE) AS employee_active
+            u.employee_id, u.must_change_password, COALESCE(e.is_active, TRUE) AS employee_active
      FROM users u
      LEFT JOIN employees e ON e.id = u.employee_id
      WHERE LOWER(u.email) = LOWER($1)`,
@@ -54,6 +54,7 @@ async function login(email, password, device) {
       name: user.name,
       roles: tokens.roles,
       biometric_enabled: false, // diaktifkan saat fitur biometrik dibuat
+      must_change_password: Boolean(user.must_change_password),
     },
   };
 }

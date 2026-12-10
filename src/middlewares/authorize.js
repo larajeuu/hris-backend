@@ -1,10 +1,11 @@
 const HttpError = require('../utils/httpError');
 
-// Dipakai SETELAH authenticate. Contoh: authorize('admin')
-function authorize(...allowedRoles) {
+// authorize('hr')  -> hanya HR.   authorize('hr', 'approver') -> salah satunya.
+function authorize(...allowed) {
   return (req, res, next) => {
-    if (!req.user || !allowedRoles.includes(req.user.role)) {
-      return next(new HttpError(403, 'Anda tidak punya akses ke fitur ini'));
+    const roles = (req.user && req.user.roles) || [];
+    if (!allowed.some((role) => roles.includes(role))) {
+      return next(new HttpError(403, 'FORBIDDEN', 'Anda tidak punya akses ke fitur ini'));
     }
     next();
   };

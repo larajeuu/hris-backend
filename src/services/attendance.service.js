@@ -1,5 +1,6 @@
 const pool = require('../config/db');
 const HttpError = require('../utils/httpError');
+const scheduleService = require('./schedule.service');
 
 const DEFAULT_RULES = { max_accuracy_m: 30, selfie_required: true, reject_mock: true };
 
@@ -7,6 +8,8 @@ async function getToday(employeeId) {
   if (!employeeId) {
     throw new HttpError(403, 'FORBIDDEN', 'Akun ini tidak memiliki data absensi');
   }
+
+  await scheduleService.ensureSchedules(employeeId);
 
   const [schedules, dateRes, rulesRes, officeRes, incompleteRes] = await Promise.all([
     pool.query(
@@ -95,6 +98,8 @@ async function clockIn(employeeId, payload) {
   if (!employeeId) {
     throw new HttpError(403, 'FORBIDDEN', 'Akun ini tidak memiliki data absensi');
   }
+
+  await scheduleService.ensureSchedules(employeeId);
 
   const { lat, lng, accuracy_m, is_mock } = payload;
 
