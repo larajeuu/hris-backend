@@ -4,8 +4,10 @@ const routes = require('./routes');
 const requestId = require('./middlewares/requestId');
 const notFound = require('./middlewares/notFound');
 const errorHandler = require('./middlewares/errorHandler');
+const { jsonReplacer } = require('./utils/jsonTime');
 
 const app = express();
+app.set('json replacer', jsonReplacer); // timestamp di respons selalu +07:00
 
 const allowedOrigins = (process.env.ALLOWED_ORIGINS || '')
   .split(',')
