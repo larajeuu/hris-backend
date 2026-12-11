@@ -6,6 +6,7 @@ const { privateKey, publicKey } = require('../config/jwt');
 const HttpError = require('../utils/httpError');
 const { UUID_RE } = require('../utils/helpers');
 const uploadService = require('./upload.service');
+const { setHeaderBerkas } = require('../utils/fileType');
 const notificationDispatcher = require('./notification.dispatcher');
 
 const LINK_TTL_SECONDS = 300;
@@ -135,9 +136,7 @@ async function openFile(docId, token, res) {
   const blob = await get(rows[0].storage_key, { access: 'private' });
   if (!blob || blob.statusCode !== 200) throw notFound();
 
-  res.setHeader('Content-Type', rows[0].mime);
-  res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(rows[0].name)}`);
-  res.setHeader('Cache-Control', 'private, no-store');
+  setHeaderBerkas(res, rows[0]);
   Readable.fromWeb(blob.stream).pipe(res);
 }
 

@@ -3,6 +3,7 @@ const crypto = require('crypto');
 const path = require('path');
 const pool = require('../config/db');
 const HttpError = require('../utils/httpError');
+const { mimeAman } = require('../utils/fileType');
 
 // Semua jenis file diterima, kecuali ekstensi yang bisa dieksekusi atau menjalankan skrip.
 // Harus sama dengan daftar di middlewares/upload.middleware.js.
@@ -21,7 +22,8 @@ async function uploadFile(userId, file) {
     throw new HttpError(422, 'INVALID_FILE_TYPE', 'Jenis file ini tidak diizinkan');
   }
 
-  const mime = file.mimetype || 'application/octet-stream';
+  // MIME ditentukan ekstensi, bukan nilai dari klien. Lihat src/utils/fileType.js.
+  const mime = mimeAman(extension, file.mimetype);
   const storageKey = `hris/uploads/${userId}/${crypto.randomUUID()}${extension}`;
 
   let blob;

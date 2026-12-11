@@ -5,6 +5,7 @@ const pool = require('../config/db');
 const { privateKey, publicKey } = require('../config/jwt');
 const HttpError = require('../utils/httpError');
 const { UUID_RE } = require('../utils/helpers');
+const { setHeaderBerkas } = require('../utils/fileType');
 
 const notFound = () => new HttpError(404, 'NOT_FOUND', 'Berkas tidak ditemukan');
 
@@ -53,9 +54,7 @@ async function streamFile(fileId, token, res) {
   const blob = await get(rows[0].storage_key, { access: 'private' });
   if (!blob || blob.statusCode !== 200) throw notFound();
 
-  res.setHeader('Content-Type', rows[0].mime);
-  res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(rows[0].name)}`);
-  res.setHeader('Cache-Control', 'private, no-store');
+  setHeaderBerkas(res, rows[0]);
   Readable.fromWeb(blob.stream).pipe(res);
 }
 
