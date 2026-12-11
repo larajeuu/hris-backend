@@ -1,7 +1,6 @@
 require('dotenv').config();
 const { hashPassword } = require('../src/utils/password');
 const pool = require('../src/config/db');
-const res = pm.response.json();
 
 async function main() {
   const { ADMIN_NAME, ADMIN_EMAIL, ADMIN_PASSWORD } = process.env;
@@ -16,7 +15,7 @@ async function main() {
   // ON CONFLICT DO NOTHING = aman dijalankan berulang, tidak membuat admin ganda
   const result = await pool.query(
     `INSERT INTO users (name, email, password_hash, role)
-     VALUES ($1, $2, $3, 'admin')
+     VALUES ($1, $2, $3, 'hr')
      ON CONFLICT ((LOWER(email))) DO NOTHING
      RETURNING id, email`,
     [ADMIN_NAME || 'Admin HR', ADMIN_EMAIL, passwordHash]

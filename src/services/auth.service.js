@@ -1,5 +1,5 @@
 const crypto = require('crypto');
-const { hashPassword, verifyPassword } = require('../utils/password');
+const { hashPassword, verifyPassword, needsRehash } = require('../utils/password');
 const tokenService = require('./token.service');
 const pool = require('../config/db');
 const HttpError = require('../utils/httpError');
@@ -37,6 +37,14 @@ async function login(email, password, device) {
   }
 
   if (!(await verifyPassword(password, user.password_hash))) throw invalid;
+
+  // Akun dengan hash bcrypt lama otomatis dipindah ke Argon2id setelah login berhasil
+  if (needsRehash(user.password_hash)) {
+    await pool.query('UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2', [
+      await hashPassword(password),
+      user.id,
+    ]);
+  }
 
   if (!user.is_active || !user.employee_active) {
     throw new HttpError(403, 'ACCOUNT_INACTIVE', 'Akun Anda dinonaktifkan. Hubungi HR.');

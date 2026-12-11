@@ -3,7 +3,7 @@ if (process.env.NODE_ENV === 'production') {
 }
 
 require('dotenv').config();
-const bcrypt = require('bcryptjs');
+const { hashPassword } = require('../src/utils/password');
 const pool = require('../src/config/db');
 
 async function main() {
@@ -22,7 +22,7 @@ async function main() {
   )).rows[0];
   if (!shift) throw new Error("Shift 'Office' tidak ditemukan");
 
-  const passwordHash = await bcrypt.hash(EMPLOYEE_PASSWORD, 12);
+  const passwordHash = await hashPassword(EMPLOYEE_PASSWORD);
 
   await pool.query(
     `INSERT INTO users
