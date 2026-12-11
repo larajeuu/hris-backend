@@ -1,0 +1,5 @@
+{
+  "crons": [
+    { "path": "/v1/jobs/daily", "schedule": "0 17 * * *" }
+  ]
+}
