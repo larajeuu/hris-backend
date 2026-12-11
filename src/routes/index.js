@@ -5,6 +5,7 @@ const profileService = require('../services/profile.service');
 const documentsService = require('../services/documents.service');
 const filesService = require('../services/files.service');
 const teamService = require('../services/team.service');
+const scheduleService = require('../services/schedule.service');
 
 const authenticate = require('../middlewares/authenticate');
 const handleUpload = require('../middlewares/upload.middleware');
@@ -43,6 +44,10 @@ router.put('/me/photo', authenticate, handleUpload, async (req, res) => {
 });
 router.delete('/me/photo', authenticate, async (req, res) => {
   res.json(await profileService.removePhoto(req.user.id, baseUrlOf(req)));
+});
+// Jadwal shift per hari (maks 31 hari), sudah termasuk Ganti/Tukar Shift yang disetujui
+router.get('/me/schedule', authenticate, async (req, res) => {
+  res.json({ data: await scheduleService.getSchedule(req.user.employee_id, req.query.from, req.query.to) });
 });
 router.get('/me/documents', authenticate, async (req, res) => {
   res.json({ data: await documentsService.listMine(req.user.employee_id) });
