@@ -1,28 +1,33 @@
 const pool = require('../config/db');
 
-// Lembur = menit setelah jam selesai shift sampai clock-out, dihitung bila >= batas minimal di pengaturan
+// Lembur hanya berasal dari pengajuan "overtime" yang sudah disetujui penuh.
+// Pulang melewati jam shift tidak otomatis dihitung sebagai lembur.
+// Durasi = end_time - start_time di details; end_time lebih kecil dari start_time berarti lintas tengah malam.
 async function decorate(employeeId, month, result) {
-  const minRow = await pool.query(
-    `SELECT COALESCE((value->>'min_minutes')::int, 30) AS m FROM settings WHERE key = 'overtime'`
-  );
-  const min = minRow.rows[0] ? minRow.rows[0].m : 30;
-
   const { rows } = await pool.query(
-    `SELECT a.id,
-            GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (
-              a.clock_out - ((a.work_date + s.end_time
-                + CASE WHEN s.is_overnight THEN INTERVAL '1 day' ELSE INTERVAL '0' END)
-                AT TIME ZONE 'Asia/Jakarta')
-            )) / 60))::int AS raw
-     FROM attendances a JOIN shifts s ON s.id = a.shift_id
-     WHERE a.employee_id = $1 AND a.clock_out IS NOT NULL
-       AND a.work_date >= $2::date AND a.work_date < ($2::date + INTERVAL '1 month')`,
+    `SELECT r.start_date::text AS date,
+            SUM(
+              (EXTRACT(EPOCH FROM (
+                (r.details->>'end_time')::time - (r.details->>'start_time')::time
+              )) / 60)::int
+              + CASE WHEN (r.details->>'end_time')::time <= (r.details->>'start_time')::time
+                     THEN 1440 ELSE 0 END
+            )::int AS minutes
+     FROM requests r
+     WHERE r.employee_id = $1
+       AND r.type = 'overtime'
+       AND r.status = 'approved'
+       AND r.details->>'start_time' ~ '^\\d{2}:\\d{2}$'
+       AND r.details->>'end_time' ~ '^\\d{2}:\\d{2}$'
+       AND r.start_date >= $2::date
+       AND r.start_date < ($2::date + INTERVAL '1 month')
+     GROUP BY r.start_date`,
     [employeeId, `${month}-01`]
   );
 
-  const byId = new Map(rows.map((r) => [r.id, r.raw >= min ? r.raw : 0]));
-  result.data = result.data.map((d) => ({ ...d, overtime_minutes: byId.get(d.id) || 0 }));
-  result.summary.overtime_minutes = [...byId.values()].reduce((a, b) => a + b, 0);
+  const byDate = new Map(rows.map((r) => [r.date, r.minutes]));
+  result.data = result.data.map((d) => ({ ...d, overtime_minutes: byDate.get(String(d.date).slice(0, 10)) || 0 }));
+  result.summary.overtime_minutes = rows.reduce((total, r) => total + r.minutes, 0);
 }
 
 module.exports = { decorate };
