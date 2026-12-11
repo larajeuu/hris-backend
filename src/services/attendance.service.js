@@ -2,6 +2,20 @@ const pool = require('../config/db');
 const HttpError = require('../utils/httpError');
 const scheduleService = require('./schedule.service');
 
+// Error di luar radius membawa jarak dan alternatif, supaya aplikasi bisa langsung
+// menawarkan pengajuan WFH atau Dinas Luar
+function outsideRadiusError(distance, radius) {
+  const distanceM = Math.round(distance);
+  const radiusM = Math.round(Number(radius));
+  return new HttpError(
+    422,
+    'OUTSIDE_OFFICE_RADIUS',
+    `Kamu berada ${distanceM} m dari kantor. Maksimal ${radiusM} m.`,
+    undefined,
+    { details: { distance_m: distanceM, radius_m: radiusM }, alternatives: ['wfh', 'business_trip'] }
+  );
+}
+
 const DEFAULT_RULES = { max_accuracy_m: 30, selfie_required: true, reject_mock: true };
 
 async function getToday(employeeId) {
@@ -94,7 +108,7 @@ async function getToday(employeeId) {
 }
 
 
-async function clockIn(employeeId, payload) {
+async function clockIn(employeeId, payload, options = {}) {
   if (!employeeId) {
     throw new HttpError(403, 'FORBIDDEN', 'Akun ini tidak memiliki data absensi');
   }
@@ -202,7 +216,7 @@ async function clockIn(employeeId, payload) {
     );
 
     if (distance > Number(office.radius_meters)) {
-      throw new HttpError(422, 'OUTSIDE_OFFICE_RADIUS', 'Kamu berada di luar radius kantor');
+      throw outsideRadiusError(distance, office.radius_meters);
     }
 
     // Hitung keterlambatan berdasarkan waktu server Asia/Jakarta
@@ -266,9 +280,28 @@ async function clockIn(employeeId, payload) {
       ]
     );
 
+    // Selfie disimpan dalam transaksi yang sama: bila gagal, clock-in ikut dibatalkan
+    if (options.selfieFileId) {
+      await client.query('UPDATE attendances SET selfie_file_id = $1 WHERE id = $2', [
+        options.selfieFileId,
+        insertResult.rows[0].id,
+      ]);
+      const used = await client.query(
+        'UPDATE files SET used_at = NOW() WHERE id = $1 AND used_at IS NULL',
+        [options.selfieFileId]
+      );
+      if (used.rowCount !== 1) {
+        throw new HttpError(422, 'INVALID_SELFIE', 'Foto selfie sudah dipakai, silakan ambil ulang');
+      }
+    }
+
     await client.query('COMMIT');
 
-    return insertResult.rows[0];
+    return {
+      ...insertResult.rows[0],
+      date: insertResult.rows[0].clock_in.slice(0, 10),
+      distance_m: Math.round(distance),
+    };
   } catch (err) {
     await client.query('ROLLBACK');
 
@@ -387,7 +420,7 @@ async function clockOut(employeeId, payload) {
     );
 
     if (distance > Number(office.radius_meters)) {
-      throw new HttpError(422, 'OUTSIDE_OFFICE_RADIUS', 'Kamu berada di luar radius kantor');
+      throw outsideRadiusError(distance, office.radius_meters);
     }
 
     // Simpan waktu clock-out dari server

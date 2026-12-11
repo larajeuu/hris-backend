@@ -17,8 +17,7 @@ async function clockIn(req, res, next) {
     const body = req.body || {};
     const selfieId = employeeId ? await selfieService.prepare(employeeId, body) : null;
 
-    const result = await attendanceService.clockIn(employeeId, body);
-    await selfieService.attach(result.id, selfieId);
+    const result = await attendanceService.clockIn(employeeId, body, { selfieFileId: selfieId });
 
     res.status(201).json({ message: 'Clock-in berhasil', data: result });
   } catch (err) {

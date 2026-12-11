@@ -19,6 +19,7 @@ function errorHandler(err, req, res, next) {
         ? err.message
         : 'Terjadi kesalahan pada server. Sertakan request_id saat melapor.',
       ...(known && err.fields ? { fields: err.fields } : {}),
+      ...(known && err.extra ? err.extra : {}),
       request_id: req.id,
     },
   });

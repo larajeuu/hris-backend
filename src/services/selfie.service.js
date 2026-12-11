@@ -25,12 +25,6 @@ async function prepare(employeeId, body = {}) {
   return rows[0].id;
 }
 
-async function attach(attendanceId, fileId) {
-  if (!fileId) return;
-  await pool.query('UPDATE attendances SET selfie_file_id = $1 WHERE id = $2', [fileId, attendanceId]);
-  await pool.query('UPDATE files SET used_at = NOW() WHERE id = $1', [fileId]);
-}
-
 async function urlFor(attendanceId, employeeId, baseUrl) {
   const { rows } = await pool.query(
     'SELECT selfie_file_id FROM attendances WHERE id = $1 AND employee_id = $2',
@@ -39,4 +33,4 @@ async function urlFor(attendanceId, employeeId, baseUrl) {
   return rows[0] && rows[0].selfie_file_id ? signFileUrl(rows[0].selfie_file_id, baseUrl) : null;
 }
 
-module.exports = { prepare, attach, urlFor };
+module.exports = { prepare, urlFor };
