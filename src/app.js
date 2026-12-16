@@ -26,7 +26,7 @@ const corsOptions = {
 
 app.use(requestId);
 app.use(cors(corsOptions));
-app.use(express.json());
+app.use(express.json({ limit: '6mb' }));
 app.use('/v1', routes);
 app.use(notFound);
 app.use(errorHandler);
