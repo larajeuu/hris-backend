@@ -101,7 +101,7 @@ const REQUEST_TYPES = [
     date_mode: 'date',
     attachment_required: false,
     consumes_quota: false,
-    approval: ['supervisor'],
+    approval: ['hr'],
   },
   {
     code: 'shift_change',
