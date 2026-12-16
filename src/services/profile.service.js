@@ -55,6 +55,27 @@ async function getProfile(userId, baseUrl) {
   };
 }
 
+// Data pribadi sensitif sengaja tidak ikut pada GET /me, yang dipanggil di
+// hampir setiap layar. Endpoint terpisah ini hanya dipanggil saat layar data
+// pribadi dibuka, sehingga alamat dan rekening tidak ikut beredar ke mana-mana.
+async function getPersonalData(userId) {
+  const { rows } = await pool.query(
+    `SELECT u.email, u.phone, e.address, e.bank_account, e.emergency_contact
+     FROM users u LEFT JOIN employees e ON e.id = u.employee_id
+     WHERE u.id = $1`,
+    [userId]
+  );
+  const r = rows[0];
+  if (!r) throw new HttpError(404, 'NOT_FOUND', 'Pengguna tidak ditemukan');
+
+  return {
+    contact: { email: r.email, phone: r.phone || null },
+    address: r.address || null,
+    bank_account: r.bank_account || null,
+    emergency_contact: r.emergency_contact || null,
+  };
+}
+
 async function updateProfile(userId, body = {}, baseUrl) {
   const phone = body.phone === undefined ? undefined : String(body.phone == null ? '' : body.phone).trim();
   const email = body.email === undefined ? undefined : String(body.email == null ? '' : body.email).trim().toLowerCase();
@@ -107,4 +128,4 @@ async function removePhoto(userId, baseUrl) {
   return getProfile(userId, baseUrl);
 }
 
-module.exports = { getProfile, updateProfile, setPhoto, removePhoto };
+module.exports = { getProfile, getPersonalData, updateProfile, setPhoto, removePhoto };

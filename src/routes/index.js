@@ -6,6 +6,8 @@ const documentsService = require('../services/documents.service');
 const filesService = require('../services/files.service');
 const teamService = require('../services/team.service');
 const scheduleService = require('../services/schedule.service');
+const requestsService = require('../services/requests.service');
+const remindersService = require('../services/reminders.service');
 
 const authenticate = require('../middlewares/authenticate');
 const handleUpload = require('../middlewares/upload.middleware');
@@ -51,6 +53,23 @@ router.get('/me/schedule', authenticate, async (req, res) => {
 });
 router.get('/me/documents', authenticate, async (req, res) => {
   res.json({ data: await documentsService.listMine(req.user.employee_id) });
+});
+// Data pribadi sensitif, terpisah dari GET /me supaya tidak ikut di tiap layar
+router.get('/me/personal-data', authenticate, async (req, res) => {
+  res.json(await profileService.getPersonalData(req.user.id));
+});
+
+// Slip gaji milik sendiri, opsional disaring per tahun lewat ?year=YYYY
+router.get('/payslips', authenticate, async (req, res) => {
+  res.json({ data: await documentsService.listPayslips(req.user.employee_id, req.query) });
+});
+// Klaim reimbursement milik sendiri beserta status persetujuan pembayarannya
+router.get('/reimbursements', authenticate, async (req, res) => {
+  res.json(await requestsService.getReimbursements(req.user.employee_id, req.query));
+});
+// Pengingat absensi, kontrak, dan persetujuan; dihitung saat diminta
+router.get('/reminders', authenticate, async (req, res) => {
+  res.json({ data: await remindersService.getReminders(req.user) });
 });
 
 router.get('/colleagues', authenticate, async (req, res) => {

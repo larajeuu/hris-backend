@@ -30,6 +30,29 @@ async function listMine(employeeId) {
   return rows.map(toDoc);
 }
 
+// Slip gaji adalah employee_documents bertipe slip. Dibuatkan endpoint
+// sendiri karena kontrak API memisahkannya dari dokumen lain, dan layar slip
+// gaji hanya perlu baris bertipe ini.
+async function listPayslips(employeeId, query = {}) {
+  if (!employeeId) return [];
+
+  const values = [employeeId];
+  let where = "d.employee_id = $1 AND d.kind = 'slip'";
+
+  if (query.year !== undefined && query.year !== '') {
+    const year = String(query.year);
+    if (!/^[0-9]{4}$/.test(year)) throw bad('year harus berupa 4 digit tahun', { year: 'Tidak valid' });
+    values.push(year);
+    where += ' AND LEFT(d.period, 4) = $' + values.length;
+  }
+
+  const { rows } = await pool.query(
+    DOC_SELECT + ' WHERE ' + where + ' ORDER BY d.period DESC NULLS LAST, d.created_at DESC',
+    values
+  );
+  return rows.map(toDoc);
+}
+
 async function addDocument(employeeId, actor, file, body = {}) {
   if (!UUID_RE.test(employeeId)) throw new HttpError(404, 'NOT_FOUND', 'Karyawan tidak ditemukan');
 
@@ -140,4 +163,4 @@ async function openFile(docId, token, res) {
   Readable.fromWeb(blob.stream).pipe(res);
 }
 
-module.exports = { toDoc, listMine, addDocument, deleteDocument, createLink, openFile };
+module.exports = { toDoc, listMine, listPayslips, addDocument, deleteDocument, createLink, openFile };

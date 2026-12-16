@@ -564,6 +564,70 @@ async function getRequests(employeeId, query = {}) {
 }
 
 
+// Reimbursement tersimpan sebagai requests bertipe reimbursement; belum ada
+// tabel pembayaran tersendiri. Karena itu nilai di bawah adalah status
+// persetujuan klaim, bukan konfirmasi bahwa uangnya sudah ditransfer.
+const STATUS_PEMBAYARAN = {
+  pending: 'menunggu_persetujuan',
+  approved: 'disetujui_untuk_dibayar',
+  rejected: 'ditolak',
+  cancelled: 'dibatalkan',
+};
+
+async function getReimbursements(employeeId, query = {}) {
+  const page = Math.max(1, Number.parseInt(query.page, 10) || 1);
+  const limit = Math.min(50, Math.max(1, Number.parseInt(query.limit, 10) || 10));
+  const offset = (page - 1) * limit;
+
+  const conditions = ['r.employee_id = $1', "r.type = 'reimbursement'"];
+  const values = [employeeId];
+
+  if (query.status) {
+    if (!Object.keys(STATUS_PEMBAYARAN).includes(query.status)) {
+      throw new HttpError(400, 'INVALID_STATUS', 'Filter status tidak valid');
+    }
+    values.push(query.status);
+    conditions.push('r.status = $' + values.length);
+  }
+
+  const where = conditions.join(' AND ');
+
+  const totalRow = await pool.query(
+    'SELECT COUNT(*)::int AS total FROM requests r WHERE ' + where,
+    values
+  );
+
+  const { rows } = await pool.query(
+    `SELECT r.id, r.status, r.reason, r.created_at, r.decided_at,
+            TO_CHAR(r.start_date, 'YYYY-MM-DD') AS claim_date,
+            r.details->>'category' AS category,
+            r.details->>'amount' AS amount,
+            (SELECT COUNT(*)::int FROM request_attachments ra WHERE ra.request_id = r.id) AS attachment_count
+     FROM requests r
+     WHERE ` + where + `
+     ORDER BY r.created_at DESC
+     LIMIT $` + (values.length + 1) + ' OFFSET $' + (values.length + 2),
+    [...values, limit, offset]
+  );
+
+  const total = totalRow.rows[0].total;
+  return {
+    items: rows.map((row) => ({
+      id: row.id,
+      claim_date: row.claim_date,
+      category: row.category,
+      amount: row.amount == null ? null : Number(row.amount),
+      reason: row.reason,
+      status: row.status,
+      payment_status: STATUS_PEMBAYARAN[row.status] || 'tidak_diketahui',
+      attachment_count: row.attachment_count,
+      created_at: row.created_at,
+      decided_at: row.decided_at,
+    })),
+    pagination: { page, limit, total, total_pages: Math.ceil(total / limit) },
+  };
+}
+
 async function getRequestDetail(employeeId, userId, roles, requestId, baseUrl) {
   const isHr = Array.isArray(roles) && roles.includes('hr');
 
@@ -1135,6 +1199,7 @@ async function rejectRequest(user, requestId, body = {}) {
 module.exports = {
   createRequest,
   getRequests,
+  getReimbursements,
   getRequestDetail,
   cancelRequest,
   getApprovals,
