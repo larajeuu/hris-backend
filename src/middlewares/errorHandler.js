@@ -7,6 +7,10 @@ function errorHandler(err, req, res, next) {
     err = new HttpError(400, 'BAD_REQUEST', 'Format JSON tidak valid');
   } else if (err.type === 'entity.too.large') {
     err = new HttpError(413, 'FILE_TOO_LARGE', 'Ukuran data terlalu besar');
+  } else if (err.code === '23514' && err.constraint === 'chk_no_self_supervisor') {
+    // Jaring pengaman bila validasi di service terlewat: tetap 422, bukan 500.
+    err = new HttpError(422, 'SUPERVISOR_INVALID',
+      'Karyawan tidak boleh menjadi atasan dirinya sendiri', { supervisor_1: 'Tidak valid' });
   }
 
   const known = err instanceof HttpError;

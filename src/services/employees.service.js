@@ -7,6 +7,22 @@ const { toDoc } = require('./documents.service');
 
 const bad = (message, fields) => new HttpError(422, 'VALIDATION_ERROR', message, fields);
 const notFound = () => new HttpError(404, 'NOT_FOUND', 'Karyawan tidak ditemukan');
+const atasanTidakValid = (message, fields) => new HttpError(422, 'SUPERVISOR_INVALID', message, fields);
+
+// Dipakai create dan update. employeeId null saat create, karena karyawan baru
+// belum punya id sehingga tidak mungkin menjadi atasan dirinya sendiri.
+function checkSupervisors(employeeId, s1, s2) {
+  if (employeeId && (s1 === employeeId || s2 === employeeId)) {
+    throw atasanTidakValid('Karyawan tidak boleh menjadi atasan dirinya sendiri', {
+      [s1 === employeeId ? 'supervisor_1' : 'supervisor_2']: 'Tidak valid',
+    });
+  }
+  if (s1 && s2 && s1 === s2) {
+    throw atasanTidakValid('Atasan 1 dan Atasan 2 tidak boleh orang yang sama', {
+      supervisor_2: 'Sama dengan Atasan 1',
+    });
+  }
+}
 const text = (v) => (v === undefined ? undefined : String(v == null ? '' : v).trim());
 const EMAIL_RE = /^\S+@\S+\.\S+$/;
 
@@ -133,6 +149,7 @@ async function create(body = {}) {
 
     const s1 = await resolveRef(client, body.supervisor_1, 'supervisor_1');
     const s2 = await resolveRef(client, body.supervisor_2, 'supervisor_2');
+    checkSupervisors(null, s1, s2);
     const shiftCode = await resolveShiftCode(client, body.shift_id);
 
     const leave = await client.query(`SELECT value->>'annual_quota' AS q FROM settings WHERE key = 'leave'`);
@@ -185,7 +202,7 @@ async function update(id, body = {}) {
     await client.query('BEGIN');
 
     const cur = (await client.query(
-      `SELECT e.id, u.id AS user_id FROM employees e
+      `SELECT e.id, e.supervisor_1_id, e.supervisor_2_id, u.id AS user_id FROM employees e
        LEFT JOIN users u ON u.employee_id = e.id WHERE e.id = $1 FOR UPDATE OF e`,
       [id]
     )).rows[0];
@@ -219,11 +236,17 @@ async function update(id, body = {}) {
       sets.push(`annual_quota = $${i}::int`);
     }
 
-    for (const [key, col] of [['supervisor_1', 'supervisor_1_id'], ['supervisor_2', 'supervisor_2_id']]) {
-      const ref = await resolveRef(client, body[key], key);
-      if (ref === id) throw bad('Karyawan tidak boleh menjadi atasan dirinya sendiri', { [key]: 'Tidak valid' });
-      put(col, ref);
-    }
+    const refS1 = await resolveRef(client, body.supervisor_1, 'supervisor_1');
+    const refS2 = await resolveRef(client, body.supervisor_2, 'supervisor_2');
+    // Atasan yang tidak dikirim di body memakai nilai lama, sehingga yang
+    // divalidasi adalah pasangan akhir yang benar-benar tersimpan.
+    checkSupervisors(
+      id,
+      refS1 === undefined ? cur.supervisor_1_id : refS1,
+      refS2 === undefined ? cur.supervisor_2_id : refS2
+    );
+    put('supervisor_1_id', refS1);
+    put('supervisor_2_id', refS2);
 
     if (body.office_id !== undefined) {
       if (!UUID_RE.test(body.office_id)) throw bad('office_id tidak valid', { office_id: 'Tidak valid' });

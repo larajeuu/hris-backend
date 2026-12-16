@@ -101,7 +101,8 @@ const REQUEST_TYPES = [
     date_mode: 'date',
     attachment_required: false,
     consumes_quota: false,
-    approval: ['hr'],
+    // Atasan saja. Tanpa atasan aktif, buildApprovalFlow jatuh ke HR.
+    approval: ['supervisor'],
   },
   {
     code: 'shift_change',
