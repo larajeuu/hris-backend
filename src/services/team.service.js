@@ -39,7 +39,7 @@ async function detail(user, id) {
   const [office, attendance, requests] = await Promise.all([
     pool.query(`SELECT o.name FROM employees x LEFT JOIN offices o ON o.id = x.office_id WHERE x.id = $1`, [id]),
     pool.query(
-      `SELECT work_date::text AS date,
+      `SELECT id, work_date::text AS date,
               to_char(clock_in AT TIME ZONE 'Asia/Jakarta', 'HH24:MI') AS clock_in,
               to_char(clock_out AT TIME ZONE 'Asia/Jakarta', 'HH24:MI') AS clock_out,
               status

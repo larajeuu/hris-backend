@@ -47,9 +47,7 @@ async function getHistory(req, res, next) {
 
 async function getDetail(req, res, next) {
   try {
-    const employeeId = req.user.employee_id;
-    const result = await attendanceService.getDetail(employeeId, req.params.id);
-    result.selfie_url = await selfieService.urlFor(req.params.id, employeeId, baseUrlOf(req));
+    const result = await attendanceService.getDetail(req.user, req.params.id, baseUrlOf(req));
     res.status(200).json({ data: result });
   } catch (err) {
     next(err);

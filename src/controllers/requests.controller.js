@@ -1,5 +1,6 @@
 
 const requestsService = require('../services/requests.service');
+const { baseUrlOf } = require('../utils/helpers');
 
 async function createRequest(req, res, next) {
   try {
@@ -43,7 +44,8 @@ async function getRequestDetail(req, res, next) {
       req.user.employee_id,
       req.user.id,
       req.user.roles,
-      req.params.id
+      req.params.id,
+      baseUrlOf(req)
     );
 
     res.status(200).json({

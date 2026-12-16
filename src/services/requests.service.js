@@ -3,6 +3,7 @@ const pool = require('../config/db');
 const REQUEST_TYPES = require('../config/requestTypes');
 const HttpError = require('../utils/httpError');
 const notificationDispatcher = require('./notification.dispatcher');
+const { signFileUrl } = require('./files.service');
 
 
 async function notifyEmployee(employeeId, notification) {
@@ -233,7 +234,7 @@ function buildApprovalFlow(type, employee) {
   return flow;
 }
 
-async function getRequestResult(client, requestId) {
+async function getRequestResult(client, requestId, baseUrl) {
   const requestResult = await client.query(
     `SELECT r.id, r.type, r.status, r.start_date, r.end_date, r.reason,
             r.working_days, r.current_step, r.details, r.created_at
@@ -273,7 +274,11 @@ async function getRequestResult(client, requestId) {
       decided_at: step.decided_at,
       note: step.note,
     })),
-    attachments: attachmentsResult.rows.map((a) => ({ ...a, size: Number(a.size) })),
+    attachments: attachmentsResult.rows.map((a) => ({
+      ...a,
+      size: Number(a.size),
+      ...(baseUrl ? { url: signFileUrl(a.id, baseUrl) } : {}),
+    })),
   };
 }
 
@@ -525,7 +530,8 @@ async function getRequests(employeeId, query = {}) {
         r.reason,
         r.working_days,
         r.current_step,
-        r.created_at
+        r.created_at,
+        (SELECT COUNT(*)::int FROM request_attachments ra WHERE ra.request_id = r.id) AS attachment_count
       FROM requests r
       WHERE ${whereClause}
       ORDER BY r.created_at DESC
@@ -558,7 +564,7 @@ async function getRequests(employeeId, query = {}) {
 }
 
 
-async function getRequestDetail(employeeId, userId, roles, requestId) {
+async function getRequestDetail(employeeId, userId, roles, requestId, baseUrl) {
   const isHr = Array.isArray(roles) && roles.includes('hr');
 
   const access = await pool.query(
@@ -587,7 +593,7 @@ async function getRequestDetail(employeeId, userId, roles, requestId) {
   const client = await pool.connect();
 
   try {
-    return await getRequestResult(client, requestId);
+    return await getRequestResult(client, requestId, baseUrl);
   } finally {
     client.release();
   }
@@ -735,6 +741,7 @@ async function getApprovals(user, query = {}) {
         r.working_days,
         r.current_step,
         r.created_at,
+        (SELECT COUNT(*)::int FROM request_attachments ra WHERE ra.request_id = r.id) AS attachment_count,
         e.id AS employee_id,
         e.name AS employee_name,
         e.department AS employee_department,
@@ -764,6 +771,7 @@ async function getApprovals(user, query = {}) {
       current_step: row.current_step,
       my_step_type: row.my_step_type,
       created_at: row.created_at,
+      attachment_count: row.attachment_count,
     })),
     meta: {
       page,

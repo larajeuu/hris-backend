@@ -1,6 +1,7 @@
 const pool = require('../config/db');
 const HttpError = require('../utils/httpError');
 const scheduleService = require('./schedule.service');
+const { signFileUrl } = require('./files.service');
 
 // Error di luar radius membawa jarak dan alternatif, supaya aplikasi bisa langsung
 // menawarkan pengajuan WFH atau Dinas Luar
@@ -626,61 +627,58 @@ async function getHistory(employeeId, query) {
   };
 }
 
-async function getDetail(employeeId, attendanceId) {
-  if (!employeeId) {
-    throw new HttpError(
-      403,
-      'FORBIDDEN',
-      'Akun ini tidak memiliki data absensi'
-    );
+async function getDetail(user, attendanceId, baseUrl) {
+  const isHr = Array.isArray(user.roles) && user.roles.includes('hr');
+  const employeeId = user.employee_id || null;
+
+  if (!employeeId && !isHr) {
+    throw new HttpError(403, 'FORBIDDEN', 'Akun ini tidak memiliki data absensi');
   }
 
   if (
     typeof attendanceId !== 'string' ||
     !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(attendanceId)
   ) {
-    throw new HttpError(
-      400,
-      'VALIDATION_ERROR',
-      'ID absensi tidak valid'
-    );
+    throw new HttpError(400, 'VALIDATION_ERROR', 'ID absensi tidak valid');
   }
 
   const result = await pool.query(
     `SELECT
-        id,
-        work_date::text AS date,
-        to_char(
-          clock_in AT TIME ZONE 'Asia/Jakarta',
-          'YYYY-MM-DD"T"HH24:MI:SS"+07:00"'
-        ) AS clock_in,
-        to_char(
-          clock_out AT TIME ZONE 'Asia/Jakarta',
-          'YYYY-MM-DD"T"HH24:MI:SS"+07:00"'
-        ) AS clock_out,
-        status,
-        in_distance_m AS distance_m,
-        in_accuracy_m AS accuracy_m
-     FROM attendances
-     WHERE id = $1
-       AND employee_id = $2
+        a.id,
+        a.work_date::text AS date,
+        to_char(a.clock_in AT TIME ZONE 'Asia/Jakarta',
+          'YYYY-MM-DD"T"HH24:MI:SS"+07:00"') AS clock_in,
+        to_char(a.clock_out AT TIME ZONE 'Asia/Jakarta',
+          'YYYY-MM-DD"T"HH24:MI:SS"+07:00"') AS clock_out,
+        a.status,
+        a.in_distance_m AS distance_m,
+        a.in_accuracy_m AS accuracy_m,
+        a.selfie_file_id,
+        e.name AS employee_name,
+        o.name AS office_name
+     FROM attendances a
+     JOIN employees e ON e.id = a.employee_id
+     LEFT JOIN offices o ON o.id = a.office_id
+     WHERE a.id = $1
+       AND (
+         a.employee_id = $2::uuid
+         OR $3::boolean = true
+         OR e.supervisor_1_id = $2::uuid
+         OR e.supervisor_2_id = $2::uuid
+       )
      LIMIT 1`,
-    [attendanceId, employeeId]
+    [attendanceId, employeeId, isHr]
   );
 
   const attendance = result.rows[0];
-
   if (!attendance) {
-    throw new HttpError(
-      404,
-      'NOT_FOUND',
-      'Data absensi tidak ditemukan'
-    );
+    throw new HttpError(404, 'NOT_FOUND', 'Data absensi tidak ditemukan');
   }
 
+  const { selfie_file_id, ...rest } = attendance;
   return {
-    ...attendance,
-    selfie_url: null,
+    ...rest,
+    selfie_url: selfie_file_id ? signFileUrl(selfie_file_id, baseUrl) : null,
     note: null,
   };
 }
