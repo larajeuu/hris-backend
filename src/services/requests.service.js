@@ -178,6 +178,7 @@ async function getEmployee(client, employeeId) {
     `
       SELECT
         e.id,
+        e.name,
         e.supervisor_1_id,
         e.supervisor_2_id,
         s1.name AS supervisor_1_name,
@@ -261,6 +262,20 @@ async function getRequestResult(client, requestId, baseUrl) {
     [requestId]
   );
 
+  // Surat balasan HR (Surat Keterangan Kerja) disimpan di details.reply_file_id
+  let reply = null;
+  const replyId = request.details && request.details.reply_file_id;
+  if (replyId) {
+    const rf = await client.query('SELECT id, name, mime, size FROM files WHERE id = $1', [replyId]);
+    if (rf.rows[0]) {
+      reply = {
+        ...rf.rows[0],
+        size: Number(rf.rows[0].size),
+        ...(baseUrl ? { url: signFileUrl(rf.rows[0].id, baseUrl) } : {}),
+      };
+    }
+  }
+
   const type = REQUEST_TYPES.find((item) => item.code === request.type);
 
   return {
@@ -279,6 +294,7 @@ async function getRequestResult(client, requestId, baseUrl) {
       size: Number(a.size),
       ...(baseUrl ? { url: signFileUrl(a.id, baseUrl) } : {}),
     })),
+    reply_attachment: reply,
   };
 }
 
@@ -289,7 +305,6 @@ async function createRequest(employeeId, body, idempotencyKey) {
     throw new HttpError(400, 'INVALID_REQUEST_TYPE', 'Jenis pengajuan tidak valid');
   }
 
-  // Upload belum terhubung ke tabel penyimpanan file.
   const attachmentIds = [...new Set(Array.isArray(body.attachment_ids) ? body.attachment_ids : [])];
   if (type.attachment_required && attachmentIds.length === 0) {
     throw new HttpError(400, 'ATTACHMENT_REQUIRED', 'Pengajuan jenis ini wajib melampirkan berkas', {
@@ -435,7 +450,7 @@ async function createRequest(employeeId, body, idempotencyKey) {
         await notifyApprover(firstApprover, {
           event: 'request.submitted',
           title: 'Pengajuan Baru',
-          body:  `Ada pengajuan baru dari ${employee.name} yang menunggu persetujuan Anda.`,
+          body: `Ada pengajuan baru dari ${employee.name} yang menunggu persetujuan Anda.`,
           deepLink: `hris://requests/${requestId}`,
         });
       }
@@ -531,7 +546,8 @@ async function getRequests(employeeId, query = {}) {
         r.working_days,
         r.current_step,
         r.created_at,
-        (SELECT COUNT(*)::int FROM request_attachments ra WHERE ra.request_id = r.id) AS attachment_count
+        (SELECT COUNT(*)::int FROM request_attachments ra WHERE ra.request_id = r.id)
+          + CASE WHEN r.details->>'reply_file_id' IS NOT NULL THEN 1 ELSE 0 END AS attachment_count
       FROM requests r
       WHERE ${whereClause}
       ORDER BY r.created_at DESC
@@ -598,7 +614,8 @@ async function getReimbursements(employeeId, query = {}) {
   );
 
   const { rows } = await pool.query(
-    `SELECT r.id, r.status, r.reason, r.created_at, r.decided_at,
+    `SELECT r.id, r.status, r.reason, r.created_at,
+            (SELECT MAX(rs.decided_at) FROM request_steps rs WHERE rs.request_id = r.id) AS decided_at,
             TO_CHAR(r.start_date, 'YYYY-MM-DD') AS claim_date,
             r.details->>'category' AS category,
             r.details->>'amount' AS amount,
@@ -805,7 +822,8 @@ async function getApprovals(user, query = {}) {
         r.working_days,
         r.current_step,
         r.created_at,
-        (SELECT COUNT(*)::int FROM request_attachments ra WHERE ra.request_id = r.id) AS attachment_count,
+        (SELECT COUNT(*)::int FROM request_attachments ra WHERE ra.request_id = r.id)
+          + CASE WHEN r.details->>'reply_file_id' IS NOT NULL THEN 1 ELSE 0 END AS attachment_count,
         e.id AS employee_id,
         e.name AS employee_name,
         e.department AS employee_department,
@@ -985,6 +1003,31 @@ async function decideRequest(user, requestId, body, decision) {
         422,
         'REPLY_FILE_REQUIRED',
         'Lampiran surat balasan HR wajib diisi'
+      );
+    }
+
+    // Simpan surat balasan HR pada pengajuan
+    if (
+      decision === 'approved' &&
+      request.type === 'employment_letter' &&
+      activeStep.step_type === 'hr'
+    ) {
+      const fileId = body.reply_attachment_id;
+      if (!UUID_REGEX.test(fileId)) {
+        throw new HttpError(422, 'INVALID_ATTACHMENT', 'Lampiran surat balasan tidak valid');
+      }
+      const owned = await client.query(
+        `SELECT id FROM files
+         WHERE id = $1 AND owner_user_id = $2 AND used_at IS NULL AND expires_at > NOW()`,
+        [fileId, user.id]
+      );
+      if (!owned.rows[0]) {
+        throw new HttpError(422, 'INVALID_ATTACHMENT', 'Berkas balasan tidak ditemukan, sudah dipakai, atau kedaluwarsa');
+      }
+      await client.query('UPDATE files SET used_at = NOW() WHERE id = $1', [fileId]);
+      await client.query(
+        'UPDATE requests SET details = $2, updated_at = NOW() WHERE id = $1',
+        [requestId, JSON.stringify({ ...(request.details || {}), reply_file_id: fileId })]
       );
     }
 
